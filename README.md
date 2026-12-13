@@ -13,7 +13,7 @@
 在 DeepSeek Harness 里，一个进程会同时挂着多个 Agent 会话。本插件给每个会话装上三个工具，让它们能互相"发消息"：
 
 - 发消息前，先**列出所有可发送的独立会话**（未归档、排除真实子代理，含离线未打开的），按标题找到目标；
-- 找到后，**把消息投递到目标会话**——普通消息统一进入独立的新 turn；目标离线（进程重启后还没打开）时，插件通过 Harness 公开接口恢复会话、投递，并保持加载供后续通信，插件卸载时再释放 handle；
+- 找到后，**把消息投递到目标会话**——普通消息统一进入独立的新 turn；目标离线（进程重启后还没打开）时，插件通过 Session Controller 的公开 `resolveAgent()` 恢复会话后再投递，恢复出的 Agent 由 Harness 保持常驻；
 - 需要时，可以**按需查询**某条消息的送达状态（排队中/已认领/被丢弃/未知），并单独查看目标是否正在运行，供监督场景使用。
 
 典型场景：编排者 Agent 给开发 Agent 派活、两个 Agent 协作接力、主会话给测试会话发指令、监督者 Agent 盯梢多个 worker。
@@ -26,21 +26,21 @@
 | `send_agent_message` | 给指定会话 ID 发消息；默认使用 `followup` 创建独立的新 turn，离线时自动恢复后投递；显式支持 `followup`、`inject`、`steer` |
 | `check_delivery` | 按需查询本会话发出的消息回执（pending/claimed/discarded/unknown）；发送成功时先返回 accepted，接纳前失败由工具错误表示；指定消息 ID 时支持重启后恢复查询 |
 | Harness 原生 `@` 会话引用 | 直接复用 Harness 的结构化 Session Reference；选择后当前 Agent 获得稳定 Session ID 和一份有界、只读、标记为不可信的会话快照。引用本身不会发送消息或唤醒目标 |
-| 可见的 Agent 消息来源 | relay 仍保留真实的插件来源；Harness 0.2.x 把它渲染成引发新 turn 的「收到执行请求」行，插件在该行展开后补出可点击的 `来自会话 · <名称>:` 发送方行，并隐藏模型寻址用的协议首行，文案跟随 Harness 语言设置 |
-| 投递卡片设置 | Host 端声明 `Config` 的 `.volatile()` 字段；0.2.2 起插件在「插件页 → dsh-agent-message 详情页」注册配置区（`plugins.bundle.config` 槽，位于详细介绍与包含的组件之间），写入 Harness settings 文档；可切换是否显示投递模式和目标运行状态，`messageId` 始终显示 |
+| 可见的 Agent 消息来源 | relay 仍保留真实的插件来源；Harness 0.3 把它渲染成引发新 turn 的「收到执行请求」行，插件在该行展开后补出可点击的 `来自会话 · <名称>:` 发送方行，并隐藏模型寻址用的协议首行，文案跟随 Harness 语言设置 |
+| 投递卡片设置 | Host 端声明 `Config` 的 `.volatile()` 字段；插件在「插件页 → dsh-agent-message 详情页」注册配置区（`plugins.bundle.config` 槽，位于包介绍与组件行之间），写入 Harness settings 文档；可切换是否显示投递模式和目标运行状态，`messageId` 始终显示 |
 
 ### 发送方导航示例
 
 ![可点击的发送者消息头示例](./docs/assets/message-header-navigation.jpg)
 
-当前 relay 消息由 Harness 原生渲染（0.2.x 是引发新 turn 的请求行），插件在展开后补出「来自会话 · <名称>:」发送方行；点击或键盘激活即可跳转到发送方会话。持久化来源仍是插件 `relay`，不会伪装成人类输入。完整会话 ID 同时保留在 typed source 和 Host 生成的模型可见协议头中，避免接收 Agent 猜测发送方。
+当前 relay 消息由 Harness 原生渲染（0.3 是引发新 turn 的请求行），插件在展开后补出「来自会话 · <名称>:」发送方行；点击或键盘激活即可跳转到发送方会话。持久化来源仍是插件 `relay`，不会伪装成人类输入。完整会话 ID 同时保留在 typed source 和 Host 生成的模型可见协议头中，避免接收 Agent 猜测发送方。
 
 ### 投递模式（`send_agent_message` 的 `mode` 参数）
 
 | mode | 含义 |
 |---|---|
-| （默认，不传） | `followup`：给目标创建独立的新 turn；离线时自动 `resume` 后投递 |
-| `followup` | 与默认相同；在线直接排队，离线自动恢复后排队 |
+| （默认，不传） | `followup`：给目标创建独立的新 turn；离线时由 Session Controller 恢复后投递 |
+| `followup` | 与默认相同；在线直接排队，离线恢复后排队 |
 | `steer` | 立即介入对方当前工作（仅 `running` 会话） |
 | `inject` | 不打断当前目标，静默补充下一步上下文（仅 `running` 会话） |
 
@@ -56,7 +56,7 @@ dsh plugin --profile web add dsh-agent-message
 
 装完即自动注册，无需任何额外配置。
 
-兼容范围：Node.js 24、DeepSeek Harness `>=0.2.2-rc.1 <0.3.0`（随附 `@deepseek-ai/schemastery` `>=3.19.0`）。Host 会话读取与回执归属走公开的 `observeSession()` / `ownEvents()` / `inheritedEventCount` 继承边界，仅在宿主只提供旧 `readSession()` 时回退；插件配置是 Host `Config` 的 `.volatile()` 字段，表单由插件页组件行渲染并写入 Harness settings 文档。已对 Node.js `24.x` 与 Harness `0.2.2-rc.1` 做真机验证。
+兼容范围：Node.js `^24.22.3 || >=26.13.1`、DeepSeek Harness `>=0.3.0-rc.1 <0.4.0`（随附 `@deepseek-ai/schemastery` `>=3.20.0`）。冷会话恢复走公开的 `sessionController.resolveAgent()`；回执归属用在线 `Session.readEvents(inheritedEventCount)` 与离线 `sessionQuery.readSession()` 快照的 `inheritedEventCount`。插件配置是 Host `Config` 的 `.volatile()` 字段，表单由插件页组件行渲染并写入 Harness settings 文档。
 
 ### 方式二：从 GitHub 安装
 
@@ -96,13 +96,13 @@ Agent 会用 bash 执行这条命令，装完自动挂载、所有会话立即�
 
 - **在线普通消息**：通过 `agents` 注册表找到目标 Agent，调用 `followup()` 进入独立的 `next-turn`；
 - **运行中高级语义**：用户无需说出模式名；Agent 根据整句话判断，明确要求立即介入时使用 `steer()`，明确要求不打断当前任务、只补充上下文时使用 `inject()`；目标必须确实为 `running`，判断不清时仍使用默认 `followup()`；
-- **离线普通消息**：先由 `sessionQuery.observeSession()` 读取同一份逻辑会话快照并校验目标，再通过公开 `agents.resume()` 恢复、调用 `followup()`；插件持有并复用恢复得到的 handle，目标回到 idle 后仍保持加载，只在插件卸载时释放。恢复失败直接返回失败，不伪造核心 Inbox 事件作为留言。
+- **离线普通消息**：通过公开 `sessionController.resolveAgent()` 恢复目标并取得 Agent，再调用 `followup()`；恢复出的 Agent 由 Session Controller 保持常驻，插件不持有也不释放 handle。恢复失败直接返回失败，不伪造核心 Inbox 事件作为留言。恢复会保留目标会话记录的模型选择；目标从未记录过选择时才使用当前默认模型。
 
-会话枚举、批量标题和离线日志读取分别使用 Harness 的 `sessionQuery.listSessions()`、`readTitleSnapshots()` 与 `observeSession()`。`SessionId` 是唯一地址；`parentSession` 只记录分叉血缘，只有 `origin: subagent` 才会被识别为真实子代理。插件不直接扫描 `sessionPersistence` 重建另一份会话目录。选择 `observeSession()` 是因为它同时给出会话头、精确继承边界与事件，且能读取分叉会话；旧的 `readSession()` 在当前宿主上对分叉会话会直接抛错（种子必须等于继承前缀），仅作为宿主未提供前者时的回退。
+会话枚举、批量标题和离线回执分别使用 Harness 的 `sessionQuery.listSessions()`、`readTitleSnapshots()` 与 `readSession()`。`SessionId` 是唯一地址；`parentSession` 只记录分叉血缘，只有 `origin: subagent` 才会被识别为真实子代理。插件不直接扫描 `sessionPersistence` 重建另一份会话目录。
 
 `send_agent_message` 成功把原生消息提交给目标 Inbox 后立即返回 `accepted` 和该消息的原生 `messageId`；精简工具结果和完整工具卡片都会显示可选择复制的 `messageId`，完整结果同时保留在工具呈现元数据中。`check_delivery` 根据 Inbox 事件按需返回 `pending`（仍在排队）、`claimed`（已被某轮认领）、`discarded`（被取消）或 `unknown`。`claimed` 只是传输证据，不表示已读、回复或任务完成。接纳前失败由 Harness 工具错误表示，不写入目标 Inbox。目标是否正在运行通过独立的 `targetRuntimeStatus` 返回，不把 Agent 的整体运行状态误当成某条消息正在处理。指定 `messageId` 时可从目标现有 Inbox 日志恢复状态，因此进程重启后仍可查询。
 
-回执归属只统计本会话发出、且能从目标会话**自有** Inbox 事件确认来源的 relay。来源无法核验或属于其他会话时，按 ID 查询返回 `unknown`。在线与离线使用同一条规则。分叉会话继承的父会话历史属于父会话：父会话收到的消息被认领或丢弃，不会出现在分叉的回执里；向分叉新发送的消息仍可正常查询。边界取自宿主公开的继承信息（在线为 `Session.ownEvents()`，离线为 `SessionLogSnapshot.inheritedEventCount`，旧版合同为 `header.seedLength`）。宿主既声明存在分叉、又无法给出可判定边界时，查询返回明确的受控错误，不静默按「没有继承历史」折叠，也不伪装成 `unknown`。
+回执归属只统计本会话发出、且能从目标会话**自有** Inbox 事件确认来源的 relay。来源无法核验或属于其他会话时，按 ID 查询返回 `unknown`。在线与离线使用同一条规则。分叉会话继承的父会话历史属于父会话：父会话收到的消息被认领或丢弃，不会出现在分叉的回执里；向分叉新发送的消息仍可正常查询。边界取自宿主公开的继承信息（在线为 `Session.readEvents(inheritedEventCount)`，离线为 `SessionLogSnapshot.inheritedEventCount`）。边界缺失或越界时，查询返回明确的受控错误，不静默按「没有继承历史」折叠，也不伪装成 `unknown`。
 
 所有跨会话消息都由 Harness `createUserMessage()` 创建，`UserMessage.id` 是唯一消息身份。`source.kind` 固定为 `dsh-agent-message`，`form` 固定为 `relay`，并携带协议版本、发送/目标 Session 和显示标题。由于当前 Harness 不会把自定义 source 字段展开给模型，Host 还会在正文首行写入只含 `senderSessionId` 的最小 `<dsh-agent-message>` 协议头；source 是持久化/UI 真相，协议头只是回复寻址所需的模型可见投影。插件不注册全局系统提示词，发送准入只存在于 `send_agent_message` 的工具合同中。Client 只把 relay 投影为可见的 Agent 消息卡片，不会反向把 Agent 消息伪装成人类 `user` 来源。
 
@@ -138,7 +138,7 @@ pnpm run test:web-smoke
 pnpm peers check
 ```
 
-`pnpm test` 覆盖 Host/Client 合同与源码边界。两个 `verify-0.2` 脚本都使用本机捆绑的 `dsh` CLI 和临时 profile（`dsh-msg-*`），可以通过 `DSH_HOME` 指定独立的测试目录。`--with-headless` 会消耗一次模型调用。`test:web-smoke` 需要本机 `dsh` 已在 PATH 且配置 Web Profile。真实交互验收记录见 [`docs/architecture-v2.md`](./docs/architecture-v2.md#14-验证记录)。
+`pnpm test` 覆盖 Host/Client 合同与源码边界。两个 `verify-0.2` 脚本保留历史名称，都使用本机捆绑的 `dsh` CLI 和临时 profile（`dsh-msg-*`）；发布前需在 0.3 宿主上重跑。可以通过 `DSH_HOME` 指定独立的测试目录。`--with-headless` 会消耗一次模型调用。`test:web-smoke` 需要本机 `dsh` 已在 PATH 且配置 Web Profile。真实交互验收记录见 [`docs/architecture-v2.md`](./docs/architecture-v2.md#14-验证记录)。
 
 ## 限制
 
@@ -146,7 +146,7 @@ pnpm peers check
 - 消息正文不能为空或只有空白字符。
 - 工具只用于独立 Session 之间通信；真实子代理既不会出现在目标列表中，也不能作为调用方使用这些工具。
 - 同一对 Session（不分发送方向）在滚动 60 秒内最多投递 10 条消息；第 11 条会在写入目标 Inbox 前被拒绝。该窗口只属于当前 Harness 进程，重启后清空。
-- 自动恢复离线会话时会使用**默认模型**（不继承它上次手动切换的模型选择）；恢复失败时消息不会被写入目标 Inbox。
+- 自动恢复离线会话走 Session Controller，保留目标会话记录的模型选择；从未记录过选择时才使用当前默认模型。恢复失败时消息不会被写入目标 Inbox。
 - 不指定 `messageId` 时，从本进程最近 1000 条发送记录（FIFO 淘汰）中筛出当前会话发给目标的消息。重启后凭已知 `messageId` 查询持久回执状态。`sentAt` 和 `mode` 来自本进程内记账。
 - 跨进程/跨机器通信不在本插件范围内。
 
