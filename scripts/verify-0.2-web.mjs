@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Web-side acceptance for dsh-agent-message on DeepSeek Harness 0.2.x.
+ * Web-side acceptance for dsh-agent-message on DeepSeek Harness 0.3.
  *
  * Boots the installed CLI with a temporary `web`-template profile, verifies the
  * plugin bundle still composes, then confirms the browser-facing client half is
@@ -10,7 +10,7 @@
  *   - the served HTML registers the plugin client half, and fetching that URL
  *     returns 200 with the bundle that names itself `dsh-agent-message-client`
  *
- * Note on the 0.2.x URL shape: the web app serves client halves through a bundled
+ * Note on the 0.3 URL shape: the web app serves client halves through a bundled
  * `plugins/??<pkg>/client.js&rev=<hash>` URL listed in the HTML module manifest;
  * the plain `plugins/<pkg>/client.js` path answers 404. The printed web URL also
  * carries a one-shot `?token=` that must be exchanged for the `dsh-auth` cookie
@@ -266,16 +266,15 @@ async function main() {
     child.kill('SIGKILL')
     record('4a. boot web profile', bootCommand, undefined, false, ['no "dsh web: <url>" line'], { startupOutput: output.value.slice(-4000) })
   } else {
-    process.stdout.write(`  url: ${url}\n`)
     // The printed URL carries a one-shot ?token=; the server answers it with a
     // redirect plus a dsh-auth cookie. Node's fetch has no cookie jar, so follow
     // that handshake by hand, then read the browser-facing module list from the
-    // served HTML (0.2.x serves client halves as `plugins/??<pkg>/client.js&rev=`).
+    // served HTML (0.3 serves client halves as `plugins/??<pkg>/client.js&rev=`).
     const tokenUrl = new URL(url)
     const authResponse = await fetch(tokenUrl, { redirect: 'manual' }).catch((error) => ({ status: 0, headers: new Headers(), text: async () => String(error) }))
     const cookie = (authResponse.headers.getSetCookie?.() ?? []).map((value) => value.split(';')[0]).join('; ')
     const location = authResponse.headers.get('location')
-    const rootUrl = location === null || location === undefined ? url : new URL(location, url).toString()
+    const rootUrl = new URL(location ?? '/', tokenUrl).toString()
     const headers = cookie === '' ? {} : { cookie }
     const rootResponse = await fetch(rootUrl, { headers }).catch((error) => ({ status: 0, text: async () => String(error) }))
     const html = await rootResponse.text()
@@ -300,7 +299,7 @@ async function main() {
     const loadErrorLines = output.value.split('\n').filter((line) => /(?:client|plugin).{0,40}(?:error|failed|failure)/i.test(line) || /failed to (?:load|import)/i.test(line))
     const bootOk = rootResponse.status === 200 && clientStatus === 200 && clientBody.includes(CLIENT_MARKER) && loadErrorLines.length === 0 && declared !== undefined
     record('4a. boot web profile', bootCommand, undefined, rootResponse.status === 200 && loadErrorLines.length === 0 && declared !== undefined, [
-      `url: ${url}`,
+      `origin: ${tokenUrl.origin}`,
       `GET ${rootUrl} (after token handshake) -> ${rootResponse.status}; token redirect status ${authResponse.status}`,
       `client half registered in served HTML: ${declared !== undefined}`,
       `client load error lines in startup output: ${loadErrorLines.length}`,
@@ -309,16 +308,16 @@ async function main() {
       `HTTP status: ${clientStatus}`,
       `body bytes: ${clientBody.length}`,
       `body contains "${CLIENT_MARKER}": ${clientBody.includes(CLIENT_MARKER)}`,
-      `plain ${CLIENT_PATH} status (0.2.x serves the bundled ?? URL): ${directStatus}`,
+      `plain ${CLIENT_PATH} status (0.3 serves the bundled ?? URL): ${directStatus}`,
       'auth: dsh-auth cookie obtained from the printed ?token= URL',
     ], { clientUrl, directUrl, clientStatus, directStatus, marker: CLIENT_MARKER, bodyHead: clientBody.slice(0, 400) })
-    process.stdout.write(`  --- startup output (tail) ---\n${output.value.slice(-1200).split('\n').map((line) => `  | ${line}`).join('\n')}\n`)
+    process.stdout.write(`  --- startup output (tail) ---\n${output.value.slice(-1200).replace(/token=[^\s&]+/g, 'token=[redacted]').split('\n').map((line) => `  | ${line}`).join('\n')}\n`)
     process.stdout.write(`  --- served client bundle (head) ---\n${clientBody.slice(0, 300).split('\n').map((line) => `  | ${line}`).join('\n')}\n`)
     if (!bootOk) process.stdout.write(`  (boot/client checks failed)\n`)
   }
   if (child.exitCode === null) {
     child.kill('SIGTERM')
-    await Promise.race([once(child, 'exit'), new Promise((resolvePromise) => setTimeout(resolvePromise, 10_000))])
+    await Promise.race([once(child, 'exit'), new Promise((resolvePromise) => setTimeout(resolvePromise, 10_000).unref())])
     if (child.exitCode === null) child.kill('SIGKILL')
   }
   return finish(options, versionResult.stdout.trim(), profileDir, { url, bootError })
@@ -338,8 +337,7 @@ function finish(options, version, profileDir, extra = {}) {
     ok: !failed,
   }
   if (options.evidence !== undefined) {
-    // The printed ?token= is a one-shot credential: never persist it, even though
-    // the live URL is printed to the console for the operator.
+    // The Web login URL carries a one-shot credential.
     const redacted = JSON.stringify(summary, null, 2).replace(/token=[A-Za-z0-9._~-]+/g, 'token=<redacted>')
     writeFileSync(options.evidence, `${redacted}\n`)
     process.stdout.write(`\nevidence written to ${options.evidence}\n`)

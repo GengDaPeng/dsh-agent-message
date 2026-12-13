@@ -40,3 +40,6 @@ jobs:
 
       - name: 测试及发布包校验
         run: pnpm test
+
+      - name: 验证真实 Harness Web 会话和回执
+        run: pnpm run test:harness

@@ -18,6 +18,21 @@ In DeepSeek Harness, a single process hosts multiple Agent sessions at once. Thi
 
 Typical scenarios: an orchestrator Agent dispatching work to a developer Agent, two Agents collaborating in a relay, a main session sending instructions to a test session, or a supervisor Agent watching over several workers.
 
+## When to install the plugin
+
+Harness 0.3 includes [native session messaging](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/user/session-control.md) in the Web profile. The built-in `session_send_message` tool is disabled by default. Enable it for occasional text messages when you know the target ID and only need an acceptance ID.
+
+If a development session is running tests, this plugin lets you queue the next task for a separate turn or correct the current task immediately. You can later check whether a turn claimed the message. The built-in tool can stay disabled.
+
+| Scenario | Native `session_send_message` | This plugin |
+|---|---|---|
+| Busy target | Steer at the next input boundary | Queue a separate turn by default, or choose `steer` or `inject` |
+| Offline target | Restore and deliver | Restore and deliver with the default `followup` |
+| Tracking | Return an acceptance ID | Look up receipts after a restart and jump to the sender from the message |
+| Sender rules | Subagents can send to ordinary sessions | Independent sessions only, up to 10 messages per pair in 60 seconds across both directions |
+
+Both tools operate within one Harness process. Acceptance and claiming provide no evidence of reading, a reply, or task completion.
+
 ## Features
 
 | Capability | Description |
@@ -53,9 +68,13 @@ Relay messages are rendered natively by Harness (a request row that triggered a 
 dsh plugin --profile web add dsh-agent-message
 ```
 
-It self-registers on install; no extra configuration is needed.
+Plugin **1.6.6** requires Node.js `^24.22.3 || >=26.13.1` and declares Harness `>=0.3.0-rc.1 <0.4.0`. Verified with the **`0.3.0-rc.1` Web profile**. Offline delivery requires the Session Controller, which the default headless, SDK and ACP profiles lack.
 
-Compatibility: Node.js `^24.22.3 || >=26.13.1` and DeepSeek Harness `>=0.3.0-rc.1 <0.4.0` (bundling `@deepseek-ai/schemastery` `>=3.20.0`). Cold restoration uses the public `sessionController.resolveAgent()`; receipt attribution uses online `Session.readEvents(inheritedEventCount)` and the offline `sessionQuery.readSession()` snapshot's `inheritedEventCount`. Plugin settings are Host `Config` fields marked `.volatile()`, and the form is rendered by the plugin page's component row into the Harness settings document.
+For Harness `0.2.2-rc.1` through `0.2.2-rc.5`, pin the plugin version.
+
+```sh
+dsh plugin --profile web add dsh-agent-message@1.6.5
+```
 
 ### Option 2: Install from GitHub
 
@@ -69,7 +88,7 @@ Open any DSH session and send it this message:
 
 > Help me install the cross-session communication plugin by running: `dsh plugin --profile web add dsh-agent-message`
 
-The Agent will run this command via bash; once installed it auto-mounts and is immediately available to all sessions.
+Restart the Web profile after installation.
 
 ### What happens automatically after install
 
@@ -130,6 +149,7 @@ dsh-agent-message/
 
 ```sh
 pnpm test
+pnpm run test:harness               # test the packed plugin in an isolated Web profile
 node scripts/verify-0.2.mjs          # real host: temp-profile install + --dump-config composition check (no model call)
 node scripts/verify-0.2.mjs --with-headless   # additionally runs one real session to prove the tools are registered
 node scripts/verify-0.2-web.mjs      # real host: boot a temp Web profile and verify the client asset
@@ -137,7 +157,9 @@ pnpm run test:web-smoke
 pnpm peers check
 ```
 
-`pnpm test` covers the Host/Client contracts and source-level boundaries. Both `verify-0.2` scripts keep their historical names and use the bundled `dsh` CLI with temporary `dsh-msg-*` profiles; rerun them on a 0.3 host before a release. Set `DSH_HOME` to use a separate test directory. `--with-headless` spends one model call. `test:web-smoke` requires `dsh` on PATH and a configured Web Profile. See the [architecture validation record](./docs/architecture-v2.md#14-验证记录) for real interaction coverage.
+Run `pnpm run test:harness` locally or in CI. It downloads the pinned Harness release, installs the packed plugin in a temporary `DSH_HOME`, and checks online delivery, cold restoration, restarts and fork receipts. To reuse a matching CLI, set `DSH_BIN` to its absolute path. The test uses a dummy model name, needs no account or paid calls, and cleans up after itself.
+
+The two `verify-0.2` scripts retain their original filenames. Use `DSH_HOME` to isolate them. The optional `--with-headless` flag makes a model call. `test:web-smoke` requires a Web profile with the plugin installed. See the [validation record](./docs/architecture-v2.md#14-验证记录).
 
 ## Limitations
 

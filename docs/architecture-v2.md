@@ -297,7 +297,7 @@ Relay 本身既不要求回复，也不禁止回复。是否回传只由消息�
 
 消息卡片和可点击来源是用户体验层，不是协议层。
 
-从 Harness `0.2.1-rc.2` 起（`0.2.2-rc.1` 复核渲染路径未变），relay 的两种落点都由原生 Client 渲染，Plugin Client 只做叠加增强：
+在 Harness `0.3.0-rc.1` 中，relay 的两种落点都由原生 Client 渲染，Plugin Client 只做叠加增强：
 
 - **context 行**：原生按 `source.form === "relay"` + `source.senderSessionId` 渲染 `[data-context-form="relay"]`、`[data-context-relay-sender]`、`[data-context-text]`。
 - **turn-trigger 行**：默认 `followup` 投递会开启新 turn，原生把它渲染为 `[data-turn-trigger="true"]` 的“收到执行请求”行；正文在展开后才挂载 `[data-context-text]`，原生不显示发送方。
@@ -350,44 +350,19 @@ Host 端插件配置使用 Cordis `Config` 的 `.volatile()` 字段。Harness se
 
 ## 14. 验证记录
 
-最小可重复验证：
+插件 1.6.6 的实测基线为 Harness `0.3.0-rc.1` Web profile、Node.js `24.22.3` 和 pnpm `11.1.1`。开发依赖中的 `dsh-tools`、`dsh-llm` 与宿主版本一致。`engines.dsh` 声明的范围是 `>=0.3.0-rc.1 <0.4.0`，其他版本尚未逐一验证。
 
 ```sh
+pnpm install --frozen-lockfile
 pnpm test
-node scripts/verify-0.2.mjs
-node scripts/verify-0.2.mjs --with-headless   # 一次模型调用
-node scripts/verify-0.2-web.mjs
-pnpm run test:web-smoke
+pnpm run test:harness
 pnpm peers check
 ```
 
-`test:web-smoke` 启动当前 Web Profile，验证组合中只有一份 Harness 原生 `ui-reference` 与本插件，并检查首页 HTTP 200；它不替代真实浏览器交互。`scripts/verify-0.2.mjs` / `verify-0.2-web.mjs` 保留历史名称，用本机捆绑的 `dsh` CLI 在 `dsh-msg-*` 临时 profile 里安装当前 checkout 做真机校验，不触碰既有 profile；0.3 发布前需在 0.3 宿主上重跑。
-
-2026-08-31 在 Harness `0.1.1-rc.2` 上使用两个 `DeepSeek-V4-Flash + Low` 会话完成真实浏览器冒烟：
-
-- Harness 原生 `@` 菜单可选 Session，并产生结构化引用与有界快照；
-- A 通过插件发送唯一验证串，B 原样回传，双向 relay 卡片均正确显示；
-- 发送方跳转、复制 Session ID、设置开关与重置、跟随 Harness locale 均通过；
-- 模型可见的来源协议头在界面中隐藏，仅作为持久 source 的回复寻址投影。
-
-2026-10-19 在 Harness `0.2.1-rc.2` 上完成 0.2.x 兼容移植与真机验证（Node.js `24.x`）：
-
-- `pnpm test` 51/51 通过；`--dump-config` 组合出 `dsh-agent-message` bundle，失败模式行 0；
-- 真机 headless 会话中 `list_peer_agents` 返回 14 条 `session-` 会话，`send_agent_message` 可投递；
-- 端到端投递：A `session-b9dd6194…` → 离线 B `session-feb23767…`（`messageId b0778001…`）。B 的持久日志出现 `agent/inbox/spliced`（`next-turn`）与 `user/message`，`source = { kind: "dsh-agent-message", form: "relay", senderSessionId: A }`，正文以 `<dsh-agent-message>{"senderSessionId":…}</dsh-agent-message>` 开头；B 被自动 resume 并完成该 turn；
-- Web 真机：`plugins/??dsh-agent-message/client.js&rev=…` 返回 200 且含 `dsh-agent-message-client`，启动无 client 加载错误；真实浏览器中确认 client 半区 `apply` 生效（注入样式表存在）、`conversation.session.header.actions` 的「复制ID」按钮渲染、turn-trigger relay 行展开后被标记 `data-agent-msg-relay-card`、协议首行被剥离、`来自会话 · <标题>:` 发送方行生成且点击后主视图切换到发送方会话；client Inspect 服务目录确认 `slots`、`timer`、`sessions`、`uiWorkspace`、`locale` 五个注入服务均存在。
-
-2026-11-10 在 Harness `0.2.2-rc.1` 上完成新版适配复核与真机验证（Node.js `24.x`；app 内 `cordis 4.1.0`、`schemastery 3.19.0`、`@deepseek-ai/dsh-* 0.2.2-rc.1`）：
-
-- 合同比对：`defineTool` / `ToolDefinition`（含 `output.render`、`presentationMeta`、`presentResult`）、`createUserMessage` / `freezeMessage`、`Agent.status/followup/inject/steer/session`、`agent/inbox/spliced`、`session-query` 整包、`sessionTitle.get()`、`workspaceRegistry.archivedSessionIds`、`agents.resume(ResumeAgentOptions)`、`agent/disposed`、Client `slots`、`ISessions.list`、`locale`、`uiWorkspace.openSession`、`timer.timeout`、`__ModuleLoader__.load` 均未变；0.2.2 要求迁移的 Session Projection 异步注册、`tools.resolve/executable`、`agent/request` 路由与 PTC 拆分本插件均未使用。
-- `pnpm test` 53/53 通过；`scripts/verify-0.2.mjs` PASS 4/4（临时 profile 创建、安装、`--dump-config` 组合出 `dsh-agent-message` bundle，失败模式行 0）；`scripts/verify-0.2-web.mjs` PASS 5/5（served HTML 注册插件 client、`plugins/??dsh-agent-message/client.js&rev=…` 返回 200 且含 `dsh-agent-message-client`、启动无 client 加载错误）。
-- 真实浏览器（临时 web profile）：client `apply` 生效（插件样式表存在）、reload 后无 JS 错误、插件页显示组件运行中；0.2.2 新增的插件富文本详情可正常渲染 README。复制 Session ID 已改由 Harness 原生能力提供，插件不再注册 `conversation.session.header.actions` 按钮。
-- 设置入口：0.2.2 插件管理页按 `plugins.bundle.config` 槽渲染插件包配置区；插件已在 `dsh-agent-message` 注册表单（插件详情页可见），配置值仍由 Harness settings 文档持有（`Config` 的 `.volatile()` 字段原地生效）。
-- 清理：移除 0.2.1/0.2.2 聊天 DOM 中均不存在的 `[data-disclosure-row]` 自动展开路径；移除 Harness 已不读取的 `dshx.contributes` 清单字段。
-
-2026-12-13 针对 Harness `0.3.0-rc.1` 完成静态合同比对与隔离回归（**尚未做真机验证**）：
-
-- 对照官方 `deepseek-ai/deepseek-harness` tag `dsh-v0.3.0-rc.1`：冷恢复改用 `ctx.sessionController.resolveAgent()`；该接口内部完成会话观察、按 `agentPreset` projection 组合预置、并发恢复去重，并以保留下来的 session 模型选择调用 `agents.resume()`；插件不再传 `agentOptions` 快照、不再持有 handle。
-- 回执在线改读 `Session.readEvents(inheritedEventCount)`，离线改读 `sessionQuery.readSession()` 的 `inheritedEventCount`；不再调用已弃用的 `Session.ownEvents()` / `observation.events`，也不再回退旧 `header.seedLength`。
-- 依赖与 lockfile：`devDependencies` 为 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-tools` 0.3.0-rc.1、`@deepseek-ai/schemastery` 3.20.0、`@deepseek-ai/cordis` 4.2.0；`pnpm-lock.yaml` 由项目锁定的 pnpm 11.1.1 在隔离副本中重新生成，并以 `--frozen-lockfile --ignore-scripts` 安装验证。
-- 在隔离副本中用 portable Node 24.22.3、真实 `dsh-tools`/`dsh-llm` 0.3.0-rc.1 包与合成 Host 上下文运行 `pnpm test`：**61/61 通过**（Host 44 + Client 16 + 发布包 1），覆盖 resolveAgent 冷恢复、并发共享、取消、归档/子代理恢复前后复检、回执边界、工具集与 Windows 发布包测试；`pnpm peers check` 无问题。**尚未执行**真实 0.3 宿主、Web 浏览器与 0.3 真机脚本。
+- 快速回归通过 61 项，覆盖 Host 44 项、Client 16 项和发布包 1 项。
+- `test:harness` 在隔离目录安装打包产物，使用与 `dsh-tools` 同版本的 npm CLI。也可通过 `DSH_BIN` 指定同版本 CLI。macOS 上 npm CLI 和桌面版随附 CLI 均通过测试。测试通过宿主工具执行管线调用三个工具，检查它们都声明 `host: 'independent'`。
+- `create` 创建发送方和接收方，给接收方记录一个未注册的模型。这个选择用于验证恢复路径，测试只等待 Inbox 认领消息，无需模型账号。
+- `deliver` 重启后发现离线目标，执行默认投递，核对模型选择和认领回执。再从目标分叉，向在线分叉投递并核对回执。
+- `restart` 再次重启后按 ID 查询。父会话和分叉各自的消息均为 `claimed`，在分叉查询父会话的消息为 `unknown`。查询过程中两个目标始终离线。
+- 桌面版附带 CLI 的 `scripts/verify-0.2.mjs` 安装与配置检查通过 4 项，`scripts/verify-0.2-web.mjs` 通过 5 项，覆盖登录跳转、首页声明和 Client 资源加载。headless 只验证安装和配置。默认 headless、SDK 和 ACP 组合缺少离线恢复所需的 Session Controller。
+- 在隔离 Web profile 中用浏览器验收 #14 的运行时代码。展开执行请求后正文可见，协议头隐藏，点击发送方选中对应会话。关闭技术细节开关后，profile 配置中 `showTechnicalDetails` 为 `false`。远端执行测试使用模拟的远端目标，未连接 SSH。

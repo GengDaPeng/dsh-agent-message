@@ -18,6 +18,21 @@
 
 典型场景：编排者 Agent 给开发 Agent 派活、两个 Agent 协作接力、主会话给测试会话发指令、监督者 Agent 盯梢多个 worker。
 
+## 什么时候需要安装插件
+
+Harness 0.3 的 Web 组合提供[原生跨会话工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/user/session-control.zh.md) `session_send_message`，默认关闭。启用后，知道目标 ID 就能发送文本并获得入队 ID。只需要偶尔转告一句话时，可以直接用它。
+
+如果开发会话正在跑测试，你可以用插件把下一项任务排到独立一轮，也可以立即纠正当前方向。之后凭消息 ID 查看这条消息是否被领取。安装插件后可以保持原生工具关闭。
+
+| 需求 | Harness 原生 `session_send_message` | 本插件 |
+|---|---|---|
+| 目标正在工作 | 在下一个输入边界介入 | 默认另起一轮，也可选 `steer` 或 `inject` |
+| 目标离线 | 恢复后投递 | 默认 `followup` 恢复后投递 |
+| 跟踪投递 | 返回入队 ID | 支持重启后查回执、从消息跳回发送方 |
+| 控制互发 | 允许子代理向普通会话发送 | 仅限独立会话，每对会话双向合计 60 秒最多 10 条 |
+
+两者都在同一个 Harness 进程内通信。消息入队或被领取都无法证明对方已读、已回复或已完成任务。
+
 ## 功能
 
 | 能力 | 说明 |
@@ -54,9 +69,13 @@
 dsh plugin --profile web add dsh-agent-message
 ```
 
-装完即自动注册，无需任何额外配置。
+插件 **1.6.6** 要求 Node.js `^24.22.3 || >=26.13.1`，声明支持 Harness `>=0.3.0-rc.1 <0.4.0`。已验证 **`0.3.0-rc.1` 的 Web profile**。离线投递依赖 Session Controller，默认的 headless、SDK 和 ACP 组合缺少该服务。
 
-兼容范围：Node.js `^24.22.3 || >=26.13.1`、DeepSeek Harness `>=0.3.0-rc.1 <0.4.0`（随附 `@deepseek-ai/schemastery` `>=3.20.0`）。冷会话恢复走公开的 `sessionController.resolveAgent()`；回执归属用在线 `Session.readEvents(inheritedEventCount)` 与离线 `sessionQuery.readSession()` 快照的 `inheritedEventCount`。插件配置是 Host `Config` 的 `.volatile()` 字段，表单由插件页组件行渲染并写入 Harness settings 文档。
+仍在使用 Harness `0.2.2-rc.1` 至 `0.2.2-rc.5` 的用户请固定插件版本。
+
+```sh
+dsh plugin --profile web add dsh-agent-message@1.6.5
+```
 
 ### 方式二：从 GitHub 安装
 
@@ -70,7 +89,7 @@ dsh plugin --profile web add github:GengDaPeng/dsh-agent-message
 
 > 帮我安装跨会话通信插件，执行：`dsh plugin --profile web add dsh-agent-message`
 
-Agent 会用 bash 执行这条命令，装完自动挂载、所有会话立即可用。
+安装后重新启动对应的 Web profile。
 
 ### 装完自动发生了什么
 
@@ -131,6 +150,7 @@ dsh-agent-message/
 
 ```sh
 pnpm test
+pnpm run test:harness               # 在隔离的 Web profile 里验证发布包、投递与回执
 node scripts/verify-0.2.mjs          # 真机：临时 profile 安装 + --dump-config 组合校验（无模型调用）
 node scripts/verify-0.2.mjs --with-headless   # 追加一次真实会话，验证工具注册可用
 node scripts/verify-0.2-web.mjs      # 真机：临时 Web profile 启动 + Client 资源校验
@@ -138,7 +158,9 @@ pnpm run test:web-smoke
 pnpm peers check
 ```
 
-`pnpm test` 覆盖 Host/Client 合同与源码边界。两个 `verify-0.2` 脚本保留历史名称，都使用本机捆绑的 `dsh` CLI 和临时 profile（`dsh-msg-*`）；发布前需在 0.3 宿主上重跑。可以通过 `DSH_HOME` 指定独立的测试目录。`--with-headless` 会消耗一次模型调用。`test:web-smoke` 需要本机 `dsh` 已在 PATH 且配置 Web Profile。真实交互验收记录见 [`docs/architecture-v2.md`](./docs/architecture-v2.md#14-验证记录)。
+本地和 CI 使用同一条 `pnpm run test:harness` 命令。它会下载锁定版本的 Harness，在临时 `DSH_HOME` 安装本地发布包，验证在线投递、离线恢复、重启查询和分叉回执。使用本机同版本 CLI 时可设置 `DSH_BIN` 为其绝对路径。测试使用虚拟模型名，无需账号或付费调用，结束后自动清理。
+
+两个 `verify-0.2` 脚本沿用原文件名，可通过 `DSH_HOME` 指定独立目录。`--with-headless` 会调用模型。`test:web-smoke` 需要已安装插件的 Web profile。详见[验证记录](./docs/architecture-v2.md#14-验证记录)。
 
 ## 限制
 
