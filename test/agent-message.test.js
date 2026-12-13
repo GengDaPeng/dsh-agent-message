@@ -144,6 +144,14 @@ test('普通发送只需简短确认，回执按授权查询', () => {
   assert.match(check.description, /单次查询.*不主动轮询/)
 })
 
+test('会话查找提示区分全局标题查询与工作区正文搜索', () => {
+  const { description } = setup().tools.get('list_peer_agents')
+  assert.match(description, /标题.*全局.*所有工作区/)
+  assert.match(description, /会话 ID.*优先.*关键词.*query/)
+  assert.match(description, /正文.*session_search/)
+  assert.match(description, /截断.*缩小范围.*同名.*确认/)
+})
+
 test('插件不注册全局提示，发送语义只存在于工具合同', () => {
   let sections = 0
   setup({

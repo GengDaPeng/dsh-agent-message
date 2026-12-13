@@ -46,11 +46,13 @@ Harness 0.3 的 Web 组合提供[原生跨会话工具](https://github.com/deeps
 
 ### 查找目标会话
 
+只记得标题时，可以直接问“帮我找一下「等保分析」会话的 ID”。Agent 会优先用 `list_peer_agents` 的 `query` 参数，在当前 Harness 可见的所有工作区中按标题查找。知道项目目录时，还能进一步筛选。
+
 > 找一下 `/work/app` 目录下标题含「测试」、正在运行的会话，最多列出 5 个。
 
 Agent 可调用 `list_peer_agents({"query":"测试","cwd":"/work/app","status":"running","limit":5})`。所有参数都可省略，提供的条件必须同时满足。
 
-- `query` 在标题中查找连续文字，忽略大小写。需要查找正文时，可另行启用 Harness 的历史搜索。
+- `query` 在标题中查找连续文字，忽略大小写。查找当前工作区的历史对话正文，可启用 Harness 的 `session_search`。
 - `cwd` 精确匹配会话创建目录。`status` 可选 `running`、`idle` 或 `offline`。查找不会唤醒目标。
 - `limit` 默认为 20，可填 1 到 100 的整数。结果按运行中、空闲、离线分组，同组按标题和 ID 排序。
 

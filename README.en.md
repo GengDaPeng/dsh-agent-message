@@ -46,11 +46,13 @@ Both tools operate within one Harness process. Acceptance and claiming provide n
 
 ### Find a target session
 
+If you only remember the title, ask “What's the ID of the Security Review session?” The Agent is prompted to try `list_peer_agents` first, using `query` to search titles across all workspaces visible to the current Harness instance. Add a directory to narrow the results.
+
 > Show me up to five running sessions created in `/work/app` with “test” in the title.
 
 The Agent can call `list_peer_agents({"query":"test","cwd":"/work/app","status":"running","limit":5})`. All parameters are optional. Sessions must match every supplied filter.
 
-- `query` matches a literal substring of the title, ignoring case. Harness offers optional history search for message text.
+- `query` matches a literal substring of the title, ignoring case. Harness's optional `session_search` searches past message text in the current workspace.
 - `cwd` matches the original working directory exactly. Choose `running`, `idle`, or `offline` for `status`. Discovery never wakes a target.
 - `limit` defaults to 20 and accepts integers from 1 to 100. Running sessions come first, followed by idle and offline sessions. Within each group, results sort by title and then ID.
 
