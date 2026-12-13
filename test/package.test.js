@@ -14,8 +14,17 @@ const expectedFiles = [
 ]
 
 test('npm 发布包只包含完整的运行时文件', () => {
-  const command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
-  const output = execFileSync(command, ['pack', '--dry-run', '--json'], { encoding: 'utf8' })
+  // `pnpm test` 通过生命周期脚本运行 Node，并给出 pnpm 的 JS 入口。直接用
+  // `pnpm.cmd` 在 Windows 上会触发 spawnSync EINVAL；用当前 Node 执行该入口
+  // 既避开 shell，也保持与启动测试的包管理器一致。
+  const pnpmEntry = process.env.npm_execpath
+  const command = pnpmEntry === undefined
+    ? (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm')
+    : process.execPath
+  const args = pnpmEntry === undefined
+    ? ['pack', '--dry-run', '--json']
+    : [pnpmEntry, 'pack', '--dry-run', '--json']
+  const output = execFileSync(command, args, { encoding: 'utf8' })
   const { files } = JSON.parse(output)
 
   assert.deepEqual(files.map(({ path }) => path).sort(), expectedFiles)

@@ -4,16 +4,24 @@ import test from 'node:test'
 import { apply, inject, Config } from '../lib/index.js'
 
 /**
- * 会话替身，按当前宿主合同区分「自有事件」与「继承前缀」。
- * `inherited` 模拟分叉从父会话继承的历史——它属于父会话，不属于本会话，
- * 因此 `ownEvents()` 必须只返回自有事件（与真实宿主一致）。
- * `pile` 保留完整日志，仅作为「插件是否误用整份日志」的探针。
+ * 会话替身，按 0.3 合同暴露 `inheritedEventCount`、`seq` 与 `readEvents(fromSeq)`。
+ *
+ * 目标 tag 的实际形状：
+ * - `Session.readEvents(fromSeq, toSeqExclusive)` 返回 `events.slice(fromSeq, toSeqExclusive)`；
+ * - `Session.seq` 是日志长度，`inheritedEventCount` 是分叉继承前缀长度；
+ * - `sessionQuery.readSession(id)` 返回 `{ session, inheritedEventCount, events }` 完整快照。
+ *
+ * `inherited` 模拟分叉从父会话继承的历史——它属于父会话，不属于本会话。
+ * `ownEvents` / `events` 仅保留为弃用探针，回执路径不得使用它们。
  */
-function makeSession({ inherited = [], own = [], header = {} } = {}) {
+function makeSession({ inherited = [], own = [], header = {}, inheritedEventCount } = {}) {
   const pile = [...inherited, ...own]
+  const boundary = inheritedEventCount === undefined ? inherited.length : inheritedEventCount
   return {
     header: { cwd: '/tmp', isSeeded: inherited.length > 0, ...header },
-    inheritedEventCount: inherited.length,
+    get inheritedEventCount() { return boundary },
+    get seq() { return pile.length },
+    readEvents: async (fromSeq = 0) => pile.slice(fromSeq),
     ownEvents: () => own.slice(),
     snapshotEvents: () => pile.slice(),
     get events() { return pile.slice() },
@@ -45,8 +53,8 @@ function liveAgent(id, title = id, session = makeSession()) {
       get hasPending() { return nextTurn.length > 0 || nextStep.length > 0 },
       append(target, message) { (target === 'next-turn' ? nextTurn : nextStep).push(message) },
     },
-    followup(message) { nextTurn.push(message); this.wakeCount += 1 },
-    steer(message) { nextStep.push(message); this.wakeCount += 1 },
+    followup(message) { nextTurn.push(message); this.wakeCount += 1; this.status = 'running' },
+    steer(message) { nextStep.push(message); this.wakeCount += 1; this.status = 'running' },
     inject(message) { nextStep.push(message) },
     whenIdle() { return Promise.resolve() },
     title,
@@ -63,12 +71,13 @@ function setup({ agents: initialAgents = [], services = {}, config = {} } = {}) 
     agents: {
       get: (id) => agentMap.get(String(id)),
       list: () => [...agentMap.values()],
-      resume: services.resumeAgent,
     },
+    sessionController: services.sessionController,
     tools: { register: (tool) => tools.set(tool.name, tool) },
     get(name) {
       if (name === 'workspaceRegistry') return services.workspaceRegistry ?? { archivedSessionIds: [] }
       if (name === 'sessionTitle') return services.sessionTitle ?? { get: (session) => ({ title: session.agentTitle ?? '发送者' }) }
+      if (name === 'sessionController') return services.sessionController
       return services[name]
     },
     effect(factory) {
@@ -164,7 +173,7 @@ test('默认 followup 允许 idle 会话并进入独立下一 turn', async () =>
 
   assert.equal(result.mode, 'followup')
   assert.equal(result.state, 'accepted')
-  assert.equal(result.targetRuntimeStatus, 'idle')
+  assert.equal(result.targetRuntimeStatus, 'running')
   assert.match(result.text, /已接受投递/)
   assert.match(result.text, /不表示.*已读.*回复.*完成/)
   assert.doesNotMatch(result.text, /结果默认留在目标会话/)
@@ -230,6 +239,71 @@ test('同一对会话双向合计 60 秒最多投递 10 条消息', async () => 
   }
 })
 
+test('不注册 native session_send_message，只保留本插件三个工具', () => {
+  const { tools } = setup()
+  assert.deepEqual([...tools.keys()].sort(), ['check_delivery', 'list_peer_agents', 'send_agent_message'])
+  assert.equal(tools.has('session_send_message'), false)
+})
+
+test('在线目标不经过 Session Controller，冷目标只传目标 ID', async () => {
+  const sender = liveAgent('session-sender')
+  const target = liveAgent('session-target')
+  const calls = []
+  let harness
+  harness = setup({
+    agents: [sender, target],
+    services: {
+      sessionController: {
+        resolveAgent: async (...args) => {
+          calls.push(args)
+          harness.agentMap.set(target.id, target)
+          return { agent: target }
+        },
+      },
+    },
+  })
+  const send = (content) => harness.tools.get('send_agent_message').execute(
+    { to: 'session-target', content },
+    { agent: sender },
+  )
+
+  await send('在线投递')
+  assert.equal(calls.length, 0)
+
+  harness.agentMap.delete('session-target')
+  await send('冷投递')
+  assert.deepEqual(calls, [['session-target']])
+  assert.equal(target.inbox.nextTurn.length, 2)
+})
+
+test('恢复失败不占用 60 秒投递配额', async () => {
+  const sender = liveAgent('session-sender')
+  const target = liveAgent('session-target')
+  let harness
+  harness = setup({
+    agents: [sender],
+    services: {
+      sessionController: {
+        resolveAgent: async () => { throw new Error('临时恢复失败') },
+      },
+    },
+  })
+  const send = (content) => harness.tools.get('send_agent_message').execute(
+    { to: 'session-target', content },
+    { agent: sender },
+  )
+
+  for (let i = 0; i < 10; i++) {
+    await assert.rejects(send('失败 ' + i), /临时恢复失败/)
+  }
+
+  harness.agentMap.set('session-target', target)
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await send('成功 ' + i)).state, 'accepted')
+  }
+  assert.equal(target.inbox.nextTurn.length, 10)
+})
+
 test('发送工具不再暴露 leave/wake 模式', async () => {
   const sender = liveAgent('sender')
   const target = liveAgent('target')
@@ -282,8 +356,7 @@ test('离线会话拒绝 inject 和 steer 且不会被恢复', async () => {
   const { tools } = setup({
     agents: [sender],
     services: {
-      sessionQuery: { readSession: async () => ({ session: { id: 'session-target' }, events: [] }) },
-      resumeAgent: async () => { resumes += 1 },
+      sessionController: { resolveAgent: async () => { resumes += 1 } },
     },
   })
   const send = tools.get('send_agent_message')
@@ -400,140 +473,254 @@ test('会话列表使用 sessionQuery，保留普通 fork 并过滤真子代理�
   assert.deepEqual(titleIds, ['session-self', 'session-running', 'session-fork'])
 })
 
-test('会话恢复不会通过私有驱动唤醒历史留言', () => {
-  const pluginPending = liveAgent('session-plugin')
-  pluginPending.inbox.nextTurn.push({ id: 'ours', source: { kind: 'user', plugin: 'dsh-agent-message' } })
-  const { listeners } = setup()
-  const onSessionStart = listeners.get('agent/session-start')
-
-  onSessionStart?.({ agent: pluginPending })
-
-  assert.equal(pluginPending.wakeCount, 0)
-})
-
-test('默认发送会恢复离线会话，空闲后保持加载并在插件卸载时释放 handle', async () => {
+test('插件不注册生命周期监听，恢复与常驻完全交给 Session Controller', async () => {
   const sender = liveAgent('session-sender')
-  const resumed = liveAgent('session-target')
-  const idle = Promise.withResolvers()
-  resumed.whenIdle = () => idle.promise
-  let disposals = 0
-  let reads = 0
-  let resumes = 0
-  const sessionQuery = {
-    readSession: async () => {
-      reads += 1
-      return { session: { id: 'session-target', parentSession: 'session-parent' }, events: [] }
-    },
-  }
-  const harness = setup({
+  const target = liveAgent('session-target')
+  let resolves = 0
+  let harness
+  harness = setup({
     agents: [sender],
     services: {
-      sessionQuery,
-      resumeAgent: async (options) => {
-        resumes += 1
-        assert.equal(options.resumeSessionId, 'session-target')
-        return { agent: resumed, dispose: async () => { disposals += 1 } }
+      sessionController: {
+        resolveAgent: async (id) => {
+          resolves += 1
+          assert.equal(id, 'session-target')
+          harness.agentMap.set(id, target)
+          return { agent: target }
+        },
       },
     },
   })
 
+  assert.equal(harness.listeners.size, 0)
   const result = await harness.tools.get('send_agent_message').execute(
     { to: 'session-target', content: '请立即处理' },
     { agent: sender },
   )
 
   assert.equal(result.mode, 'followup')
-  assert.equal(resumed.inbox.nextTurn.length, 1)
-  assert.equal(resumed.wakeCount, 1)
-  assert.equal(reads, 1)
-  assert.equal(disposals, 0)
-
-  idle.resolve()
-  await idle.promise
-  await Promise.resolve()
-  assert.equal(disposals, 0)
-
-  await harness.tools.get('send_agent_message').execute(
-    { to: 'session-target', content: '第二条请求' },
-    { agent: sender },
-  )
-  assert.equal(resumes, 1)
-  assert.equal(resumed.inbox.nextTurn.length, 2)
+  assert.equal(result.targetRuntimeStatus, 'running')
+  assert.equal(resolves, 1)
+  assert.equal(target.inbox.nextTurn.length, 1)
 
   await harness.dispose()
-  assert.equal(disposals, 1)
+  assert.equal(target.inbox.nextTurn.length, 1)
 })
 
-test('离线读取期间目标被 Harness 激活时复用现有 Agent 而不重复恢复', async () => {
+test('并发冷投递共享一次恢复，两个调用都投递', async () => {
   const sender = liveAgent('session-sender')
-  const activated = liveAgent('session-target')
-  let resumes = 0
-  let harness
-  harness = setup({
+  const target = liveAgent('session-target')
+  const gate = Promise.withResolvers()
+  let resolves = 0
+  let restorations = 0
+  let pending
+  const harness = setup({
     agents: [sender],
     services: {
-      sessionQuery: {
-        readSession: async () => {
-          harness.agentMap.set('session-target', activated)
-          return { session: { id: 'session-target' }, events: [] }
+      sessionController: {
+        resolveAgent: (id) => {
+          resolves += 1
+          pending ??= (async () => {
+            restorations += 1
+            await gate.promise
+            harness.agentMap.set(id, target)
+            return { agent: target }
+          })()
+          return pending
         },
       },
-      resumeAgent: async () => {
-        resumes += 1
-        throw new Error('不应重复恢复已在线会话')
-      },
     },
   })
-
-  const result = await harness.tools.get('send_agent_message').execute(
-    { to: 'session-target', content: '并发恢复测试' },
+  const send = (content) => harness.tools.get('send_agent_message').execute(
+    { to: 'session-target', content },
     { agent: sender },
   )
 
-  assert.equal(result.state, 'accepted')
-  assert.equal(resumes, 0)
-  assert.equal(activated.inbox.nextTurn.length, 1)
+  const first = send('第一条')
+  const second = send('第二条')
+  gate.resolve()
+  await Promise.all([first, second])
+
+  assert.equal(resolves, 2)
+  assert.equal(restorations, 1)
+  assert.equal(target.inbox.nextTurn.length, 2)
 })
 
-test('恢复竞态由另一个调用先注册目标时改投 Harness 现有 Agent', async () => {
+test('冷恢复完成后目标被归档时不投递', async () => {
   const sender = liveAgent('session-sender')
-  const activated = liveAgent('session-target')
-  let harness
-  harness = setup({
+  const target = liveAgent('session-target')
+  const workspaceRegistry = { archivedSessionIds: [] }
+  const harness = setup({
     agents: [sender],
     services: {
-      sessionQuery: { readSession: async () => ({ session: { id: 'session-target' }, events: [] }) },
-      resumeAgent: async () => {
-        harness.agentMap.set('session-target', activated)
-        throw new Error('agent "session-target" is already registered')
+      workspaceRegistry,
+      sessionController: {
+        resolveAgent: async () => {
+          workspaceRegistry.archivedSessionIds = [target.id]
+          return { agent: target }
+        },
       },
     },
   })
 
-  const result = await harness.tools.get('send_agent_message').execute(
-    { to: 'session-target', content: '竞态后的消息' },
+  await assert.rejects(harness.tools.get('send_agent_message').execute(
+    { to: target.id, content: '不应送达' },
     { agent: sender },
-  )
-
-  assert.equal(result.state, 'accepted')
-  assert.equal(activated.inbox.nextTurn.length, 1)
+  ), /对方会话已归档/)
+  assert.equal(target.inbox.nextTurn.length, 0)
 })
 
-test('Harness 销毁已缓存 Agent 后下一次投递会重新恢复目标', async () => {
+test('恢复前已归档的目标不会被恢复', async () => {
+  const sender = liveAgent('session-sender')
+  let resolves = 0
+  const { tools } = setup({
+    agents: [sender],
+    services: {
+      workspaceRegistry: { archivedSessionIds: ['session-target'] },
+      sessionController: {
+        resolveAgent: async () => { resolves += 1; throw new Error('不应恢复归档会话') },
+      },
+    },
+  })
+
+  await assert.rejects(tools.get('send_agent_message').execute(
+    { to: 'session-target', content: '不应送达' },
+    { agent: sender },
+  ), /对方会话已归档/)
+  assert.equal(resolves, 0)
+})
+
+test('恢复期间调用方取消时不投递，已开始的恢复不撤回', async () => {
+  const sender = liveAgent('session-sender')
+  const target = liveAgent('session-target')
+  const gate = Promise.withResolvers()
+  const controller = new AbortController()
+  let resolves = 0
+  const harness = setup({
+    agents: [sender],
+    services: {
+      sessionController: {
+        resolveAgent: async () => {
+          resolves += 1
+          await gate.promise
+          return { agent: target }
+        },
+      },
+    },
+  })
+
+  const promise = harness.tools.get('send_agent_message').execute(
+    { to: target.id, content: '不应送达' },
+    { agent: sender, signal: controller.signal },
+  )
+  controller.abort(new Error('调用方取消'))
+  await assert.rejects(promise, /调用方取消/)
+  gate.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(resolves, 1)
+  assert.equal(target.inbox.nextTurn.length, 0)
+})
+
+test('恢复完成后调用方已取消时不投递', async () => {
+  const sender = liveAgent('session-sender')
+  const target = liveAgent('session-target')
+  const controller = new AbortController()
+  const { tools } = setup({
+    agents: [sender],
+    services: {
+      sessionController: {
+        resolveAgent: async () => {
+          controller.abort(new Error('恢复完成前取消'))
+          return { agent: target }
+        },
+      },
+    },
+  })
+
+  await assert.rejects(tools.get('send_agent_message').execute(
+    { to: target.id, content: '不应送达' },
+    { agent: sender, signal: controller.signal },
+  ), /恢复完成前取消/)
+  assert.equal(target.inbox.nextTurn.length, 0)
+})
+
+test('部署缺少 sessionController 时冷投递受控失败', async () => {
+  const sender = liveAgent('session-sender')
+  const { tools } = setup({ agents: [sender] })
+
+  await assert.rejects(tools.get('send_agent_message').execute(
+    { to: 'session-target', content: '不应送达' },
+    { agent: sender },
+  ), /缺少 sessionController/)
+})
+
+test('Session Controller 返回子代理归属错误时拒绝', async () => {
+  const sender = liveAgent('session-sender')
+  const { tools } = setup({
+    agents: [sender],
+    services: {
+      sessionController: {
+        resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'subagent owned' } }),
+      },
+    },
+  })
+
+  await assert.rejects(tools.get('send_agent_message').execute(
+    { to: 'session-subagent', content: '不应送达' },
+    { agent: sender },
+  ), /子代理.*不能通过会话通信插件直接发送/)
+})
+
+test('恢复返回的 Agent 是子代理时复检并拒绝', async () => {
+  const sender = liveAgent('session-sender')
+  const subagent = liveAgent('session-subagent')
+  subagent.session.header.origin = 'subagent'
+  const { tools } = setup({
+    agents: [sender],
+    services: {
+      sessionController: { resolveAgent: async () => ({ agent: subagent }) },
+    },
+  })
+
+  await assert.rejects(tools.get('send_agent_message').execute(
+    { to: 'session-subagent', content: '不应送达' },
+    { agent: sender },
+  ), /子代理.*不能通过会话通信插件直接发送/)
+  assert.equal(subagent.inbox.nextTurn.length, 0)
+})
+
+test('恢复失败时直接返回错误且不伪造 Inbox 留言', async () => {
+  const sender = liveAgent('session-sender')
+  const { tools } = setup({
+    agents: [sender],
+    services: {
+      sessionController: { resolveAgent: async () => { throw new Error('模型不可用') } },
+    },
+  })
+
+  await assert.rejects(tools.get('send_agent_message').execute(
+    { to: 'session-target', content: '失败后留言' },
+    { agent: sender },
+  ), /模型不可用/)
+})
+
+test('目标 Agent 被销毁后下一次投递重新交给 Session Controller', async () => {
   const sender = liveAgent('session-sender')
   const first = liveAgent('session-target')
   const second = liveAgent('session-target')
   const resumed = [first, second]
-  let resumes = 0
+  let resolves = 0
   let harness
   harness = setup({
     agents: [sender],
     services: {
-      sessionQuery: { readSession: async () => ({ session: { id: 'session-target' }, events: [] }) },
-      resumeAgent: async () => {
-        const agent = resumed[resumes++]
-        harness.agentMap.set('session-target', agent)
-        return { agent, dispose: async () => {} }
+      sessionController: {
+        resolveAgent: async (id) => {
+          const agent = resumed[resolves++]
+          harness.agentMap.set(id, agent)
+          return { agent }
+        },
       },
     },
   })
@@ -544,83 +731,26 @@ test('Harness 销毁已缓存 Agent 后下一次投递会重新恢复目标', as
   )
   await send('第一条')
   harness.agentMap.delete('session-target')
-  harness.listeners.get('agent/disposed')?.({ agent: first })
   await send('第二条')
 
-  assert.equal(resumes, 2)
+  assert.equal(resolves, 2)
   assert.equal(first.inbox.nextTurn.length, 1)
   assert.equal(second.inbox.nextTurn.length, 1)
-  await harness.dispose()
-})
-
-test('插件卸载会释放尚未空闲的恢复 handle', async () => {
-  const sender = liveAgent('session-sender')
-  const resumed = liveAgent('session-target')
-  const idle = Promise.withResolvers()
-  resumed.whenIdle = () => idle.promise
-  let disposals = 0
-  const harness = setup({
-    agents: [sender],
-    services: {
-      sessionQuery: { readSession: async () => ({ session: { id: 'session-target' }, events: [] }) },
-      resumeAgent: async () => ({
-        agent: resumed,
-        dispose: async () => { disposals += 1 },
-      }),
-    },
-  })
-
-  await harness.tools.get('send_agent_message').execute(
-    { to: 'session-target', content: '待完成请求' },
-    { agent: sender },
-  )
-  await harness.dispose()
-
-  assert.equal(disposals, 1)
-  idle.resolve()
-  await idle.promise
-  await Promise.resolve()
-  assert.equal(disposals, 1)
-})
-
-test('离线恢复失败时返回失败且不伪造 Inbox 留言', async () => {
-  const sender = liveAgent('session-sender')
-  let appends = 0
-  const persistence = {
-    list: async () => [{ id: 'session-target' }],
-    inspect: async () => ({ meta: {}, events: [] }),
-    append: async () => { appends += 1 },
-  }
-  const { tools } = setup({
-    agents: [sender],
-    services: {
-      sessionPersistence: persistence,
-      sessionQuery: { readSession: async () => ({ session: { id: 'session-target' }, events: [] }) },
-      resumeAgent: async () => { throw new Error('模型不可用') },
-    },
-  })
-
-  await assert.rejects(tools.get('send_agent_message').execute(
-    { to: 'session-target', content: '失败后留言' },
-    { agent: sender },
-  ), /模型不可用/)
-
-  assert.equal(appends, 0)
 })
 
 test('归档、未知和自身会话在发送边界被拒绝', async () => {
   const sender = liveAgent('session-sender')
+  let resolves = 0
   const { tools } = setup({
     agents: [sender],
     services: {
-      sessionQuery: {
-        readSession: async () => {
-          const error = new Error('not found')
-          error.code = 'SESSION_QUERY_SESSION_NOT_FOUND'
-          throw error
+      workspaceRegistry: { archivedSessionIds: ['session-archived'] },
+      sessionController: {
+        resolveAgent: async () => {
+          resolves += 1
+          return { error: { code: 'session/not-found', message: 'not found' } }
         },
       },
-      workspaceRegistry: { archivedSessionIds: ['session-archived'] },
     },
   })
   const send = (to) => tools.get('send_agent_message').execute(
@@ -630,44 +760,10 @@ test('归档、未知和自身会话在发送边界被拒绝', async () => {
 
   await assert.rejects(send('session-sender'), /不能给自己发消息/)
   await assert.rejects(send('session-archived'), /对方会话已归档/)
+  assert.equal(resolves, 0)
   await assert.rejects(send('session-missing'), /会话不存在/)
+  assert.equal(resolves, 1)
 })
-
-for (const stage of ['读取日志', '恢复会话', '并发恢复']) {
-  test(`离线目标在${stage}期间被归档时不投递`, async () => {
-    const sender = liveAgent('session-sender')
-    const target = liveAgent('session-target')
-    const workspaceRegistry = { archivedSessionIds: [] }
-    const harness = setup({
-      agents: [sender],
-      services: {
-        workspaceRegistry,
-        sessionQuery: {
-          readSession: async () => {
-            if (stage === '读取日志') workspaceRegistry.archivedSessionIds = [target.id]
-            return { session: { id: target.id }, events: [] }
-          },
-        },
-        resumeAgent: async () => {
-          assert.notEqual(stage, '读取日志', '已经归档的会话不应被恢复')
-          workspaceRegistry.archivedSessionIds = [target.id]
-          if (stage === '并发恢复') {
-            harness.agentMap.set(target.id, target)
-            throw new Error('agent already registered')
-          }
-          return { agent: target, dispose() {} }
-        },
-      },
-    })
-
-    await assert.rejects(harness.tools.get('send_agent_message').execute(
-      { to: target.id, content: '不应送达' },
-      { agent: sender },
-    ), /对方会话已归档/)
-    assert.equal(target.inbox.nextTurn.length, 0)
-    await harness.dispose()
-  })
-}
 
 test('发送边界保留普通 fork 并拒绝真实子代理', async () => {
   const sender = liveAgent('session-sender')
@@ -688,14 +784,18 @@ test('发送边界保留普通 fork 并拒绝真实子代理', async () => {
   assert.equal(subagent.inbox.nextTurn.length, 0)
 })
 
-test('离线子代理不能接收冷投递', async () => {
+test('Session Controller 拒绝离线子代理的冷投递', async () => {
   const sender = liveAgent('session-sender')
-  let resumes = 0
+  let resolves = 0
   const { tools } = setup({
     agents: [sender],
     services: {
-      sessionQuery: { readSession: async () => ({ session: { id: 'session-subagent', origin: 'subagent' }, events: [] }) },
-      resumeAgent: async () => { resumes += 1 },
+      sessionController: {
+        resolveAgent: async () => {
+          resolves += 1
+          return { error: { code: 'session/agent-busy', message: 'subagent owned' } }
+        },
+      },
     },
   })
 
@@ -703,7 +803,7 @@ test('离线子代理不能接收冷投递', async () => {
     { to: 'session-subagent', content: '不应送达' },
     { agent: sender },
   ), /子代理.*不能通过会话通信插件直接发送/)
-  assert.equal(resumes, 0)
+  assert.equal(resolves, 1)
 })
 
 test('真实子代理不能使用独立会话通信工具', async () => {
@@ -727,11 +827,15 @@ test('真实子代理不能使用独立会话通信工具', async () => {
   assert.equal(target.inbox.nextTurn.length, 0)
 })
 
-test('拒绝空白正文且不读取离线目标', async () => {
+test('拒绝空白正文且不激活离线目标', async () => {
   const sender = liveAgent('session-sender')
   const { tools } = setup({
     agents: [sender],
-    services: { sessionQuery: { readSession: () => assert.fail('空白消息不应读取会话') } },
+    services: {
+      sessionController: {
+        resolveAgent: () => assert.fail('空白消息不应恢复会话'),
+      },
+    },
   })
 
   for (const content of ['', ' \t\n\u3000']) {
@@ -978,73 +1082,22 @@ test('继承边界无法确定时受控失败，不静默按无继承历史折�
   }, { agent: sender }), /无法确定.*继承边界/)
 })
 
-test('旧版 header.seedLength 合同仍可确定继承边界', async () => {
+test('在线回执使用 readEvents 的自有事件，不调用弃用的 ownEvents()', async () => {
   const sender = liveAgent('session-sender')
   const parentEvents = [spliced('next-turn', [relayMessage('agent-msg-parent', sender.id)])]
-  const legacyOwn = spliced('next-turn', [relayMessage('agent-msg-fork', sender.id)])
-
-  // 旧版在线会话：无 ownEvents()，边界只在 header.seedLength 上。
-  const legacyAgent = liveAgent('session-legacy', 'session-legacy', {
-    header: { cwd: '/tmp', seedLength: parentEvents.length },
-    events: [...parentEvents, legacyOwn],
-  })
-  const online = setup({ agents: [sender, legacyAgent] })
-  const onlineInherited = await online.tools.get('check_delivery').execute({
-    to: 'session-legacy',
-    messageId: 'agent-msg-parent',
-  }, { agent: sender })
-  const onlineOwn = await online.tools.get('check_delivery').execute({
-    to: 'session-legacy',
-    messageId: 'agent-msg-fork',
-  }, { agent: sender })
-
-  assert.equal(onlineInherited.entries[0].state, 'unknown')
-  assert.equal(onlineOwn.entries[0].state, 'pending')
-
-  // 旧版离线快照：边界在 session.seedLength 上，无 inheritedEventCount。
-  const offline = setup({
-    agents: [sender],
-    services: {
-      sessionQuery: {
-        readSession: async () => ({
-          session: { id: 'session-legacy-offline', seedLength: parentEvents.length },
-          events: [...parentEvents, legacyOwn],
-        }),
-      },
-    },
-  })
-  const offlineInherited = await offline.tools.get('check_delivery').execute({
-    to: 'session-legacy-offline',
-    messageId: 'agent-msg-parent',
-  }, { agent: sender })
-  const offlineOwn = await offline.tools.get('check_delivery').execute({
-    to: 'session-legacy-offline',
-    messageId: 'agent-msg-fork',
-  }, { agent: sender })
-
-  assert.equal(offlineInherited.entries[0].state, 'unknown')
-  assert.equal(offlineOwn.entries[0].state, 'pending')
-})
-
-test('离线读取优先使用宿主 observeSession，并按其继承边界归属回执', async () => {
-  const sender = liveAgent('session-sender')
-  const parentEvents = [spliced('next-turn', [relayMessage('agent-msg-parent', sender.id)])]
-  const forkOwn = spliced('next-turn', [relayMessage('agent-msg-fork', sender.id, 'session-fork')])
-  const full = [...parentEvents, spliced('session/end-seed', []), forkOwn]
-  let readSessionCalls = 0
-  let disposed = 0
-  const sessionQuery = {
-    // 当前宿主上 readSession 对分叉会话会抛错，因此不该被走到。
-    readSession: async () => { readSessionCalls += 1; throw new Error('seeded session constructor seed must equal its inherited prefix') },
-    observeSession: async () => ({
-      source: 'prepared',
-      header: { id: 'session-fork', isSeeded: true, parentSession: 'session-parent' },
-      inheritedEventCount: 2,
-      events: full,
-      [Symbol.dispose]() { disposed += 1 },
-    }),
+  const fork = liveAgent('session-fork', 'session-fork', makeSession({
+    inherited: parentEvents,
+    own: [spliced('next-turn', [relayMessage('agent-msg-fork', sender.id, 'session-fork')])],
+    header: { parentSession: 'session-parent' },
+  }))
+  fork.session.ownEvents = () => { throw new Error('ownEvents is deprecated') }
+  let fromSeq
+  const readEvents = fork.session.readEvents
+  fork.session.readEvents = async (from) => {
+    fromSeq = from
+    return readEvents(from)
   }
-  const { tools } = setup({ agents: [sender], services: { sessionQuery } })
+  const { tools } = setup({ agents: [sender, fork] })
 
   const inherited = await tools.get('check_delivery').execute({
     to: 'session-fork',
@@ -1057,11 +1110,50 @@ test('离线读取优先使用宿主 observeSession，并按其继承边界归�
 
   assert.equal(inherited.entries[0].state, 'unknown')
   assert.equal(own.entries[0].state, 'pending')
-  assert.equal(readSessionCalls, 0, '不应回退到对分叉会话会抛错的 readSession')
-  assert.equal(disposed, 2, '每次观察都必须释放 observation')
+  assert.equal(fromSeq, parentEvents.length, '必须从 inheritedEventCount 开始读，而不是整份日志')
 })
 
-test('宿主只提供 readSession 时回退到旧接口', async () => {
+test('离线回执只认 readSession 的 inheritedEventCount，不读取 header.seedLength', async () => {
+  const sender = liveAgent('session-sender')
+  const parentEvents = [spliced('next-turn', [relayMessage('agent-msg-parent', sender.id)])]
+  const forkOwn = spliced('next-turn', [relayMessage('agent-msg-fork', sender.id, 'session-fork')])
+  const sessionQuery = {
+    readSession: async () => ({
+      session: { id: 'session-fork', isSeeded: true, parentSession: 'session-parent', seedLength: 1 },
+      inheritedEventCount: 0,
+      events: [...parentEvents, forkOwn],
+    }),
+    observeSession: () => assert.fail('回执读取不应再使用 observeSession'),
+  }
+  const { tools } = setup({ agents: [sender], services: { sessionQuery } })
+
+  const inherited = await tools.get('check_delivery').execute({
+    to: 'session-fork',
+    messageId: 'agent-msg-parent',
+  }, { agent: sender })
+
+  // header.seedLength 不再是继承边界；没有 inheritedEventCount 时按无继承处理。
+  assert.equal(inherited.entries[0].state, 'pending')
+})
+
+test('离线回执缺少 inheritedEventCount 时受控失败', async () => {
+  const sender = liveAgent('session-sender')
+  const sessionQuery = {
+    readSession: async () => ({
+      session: { id: 'session-fork', isSeeded: true, parentSession: 'session-parent', seedLength: 1 },
+      events: [spliced('next-turn', [{ id: 'agent-msg-parent' }])],
+    }),
+    observeSession: () => assert.fail('回执读取不应再使用 observeSession'),
+  }
+  const { tools } = setup({ agents: [sender], services: { sessionQuery } })
+
+  await assert.rejects(tools.get('check_delivery').execute({
+    to: 'session-fork',
+    messageId: 'agent-msg-parent',
+  }, { agent: sender }), /无法确定.*继承边界/)
+})
+
+test('离线回执按 readSession 快照归属自有事件', async () => {
   const sender = liveAgent('session-sender')
   const sessionQuery = {
     readSession: async () => ({

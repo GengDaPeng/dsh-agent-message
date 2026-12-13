@@ -4,7 +4,7 @@
 >
 > 初稿：2026-08-14
 >
-> 本次修订：2026-11-10（Harness `0.2.2-rc.1` 适配复核）
+> 本次修订：2026-12-13（Harness `0.3.0-rc.1` 适配）
 >
 > 范围：同一 DeepSeek Harness 进程内，独立 Session 之间的引用、消息投递与传输诊断。
 
@@ -140,11 +140,11 @@ Harness 是以下事实的唯一 Owner：
 - Agent runtime 的创建、运行和空闲；
 - Inbox 的 next-turn / next-step 队列；
 - 原生消息身份和持久日志；
-- `followup`、`steer`、`inject`、`resume` 的实际调度。
+- `followup`、`steer`、`inject` 的实际调度，以及冷会话恢复（`sessionController.resolveAgent()`）。
 
 插件不得直接追加核心 Inbox 事件，不得调用私有 wake 方法，也不得维护第二份 pending mailbox。
 
-回执只归属于发出消息的调用会话。批量查询按发送方和目标筛选内存记账，Inbox 重放按持久 relay 来源核对归属。只折叠目标 Session **自有**的 Inbox 事件，在线与离线共用一条规则。继承边界取自宿主公开信息：在线为 `Session.ownEvents()`，离线为 `SessionLogSnapshot.inheritedEventCount`，旧合同为 `header.seedLength`。分叉继承的父会话历史属于父会话，不得计入分叉回执；宿主声明存在分叉却没有可判定边界时返回受控错误，不静默按「无继承历史」折叠，也不伪装成 `unknown`。
+回执只归属于发出消息的调用会话。批量查询按发送方和目标筛选内存记账，Inbox 重放按持久 relay 来源核对归属。只折叠目标 Session **自有**的 Inbox 事件，在线与离线共用一条规则。继承边界取自宿主公开信息：在线为 `Session.readEvents(inheritedEventCount)`，离线为 `SessionLogSnapshot.inheritedEventCount`。分叉继承的父会话历史属于父会话，不得计入分叉回执；边界缺失或越界时返回受控错误，不静默按「无继承历史」折叠，也不伪装成 `unknown`。
 
 ## 5. Harness 原生 `@` Session Reference 语义
 
@@ -209,7 +209,7 @@ Relay 使用 Harness 原生 `UserMessage`：
 
 | 模式 | 用户语义 | 目标状态 | Harness 行为 |
 |---|---|---|---|
-| `followup` | 排队的新任务 | running / idle / offline | running 时等待当前任务结束后形成独立 turn；idle 时立即开始；offline 时先 `resume` 再投递 |
+| `followup` | 排队的新任务 | running / idle / offline | running 时等待当前任务结束后形成独立 turn；idle 时立即开始；offline 时先由 Session Controller `resolveAgent()` 恢复再投递 |
 | `steer` | 立即介入并纠正当前任务 | **仅 running** | 插入 next-step 并唤醒，在最近步骤边界被领取 |
 | `inject` | 不改变当前目标，只补充背景 | **仅 running** | 插入 next-step，不额外 wake，在下一步骤读取 |
 
@@ -232,7 +232,7 @@ Relay 使用 Harness 原生 `UserMessage`：
 ```mermaid
 stateDiagram-v2
   [*] --> Offline: 只有持久 Logical Session
-  Offline --> Running: resume + followup
+  Offline --> Running: sessionController.resolveAgent() + followup
   Running --> Idle: turn 完成
   Idle --> Running: 后续 followup
   Idle --> [*]: Harness 或插件生命周期结束
@@ -240,19 +240,19 @@ stateDiagram-v2
 
 当目标未加载时：
 
-1. 通过 `sessionQuery.observeSession()` 读取一份逻辑会话观察，确认目标存在且可通信；该接口同时给出会话头、精确继承边界与事件，且能读取分叉会话。宿主未提供它时才回退到 `readSession()`——当前宿主上 `readSession()` 对分叉会话会因「种子必须等于继承前缀」直接抛错；
-2. 调用公开 `agents.resume()`；
-3. 持有返回的 `AgentHandle`；
-4. 调用 `handle.agent.followup(message)`；
-5. 目标完成后保持 Harness 中正常的 idle loaded 状态；
-6. 后续消息优先通过 `agents.get(sessionId)` 复用它。
+1. 校验目标未归档；`sessionController.resolveAgent()` 在恢复前后自行复检子代理归属与并发恢复去重；
+2. 调用公开 `sessionController.resolveAgent(sessionId)`，取得 Controller 已发布或恢复的 Agent；
+3. 恢复完成后再次校验调用方未取消、目标未归档、目标不是真实子代理；
+4. 调用 `agent.followup(message)`；
+5. 恢复出的 Agent 由 Session Controller 保持常驻，插件不持有、也不释放 handle；
+6. 后续消息优先通过 `agents.get(sessionId)` 复用；目标被 Harness 销毁后，下一次冷投递重新走 Controller。
 
 ### 8.2 生命周期约束
 
 - **不得因为一次消息完成就在 idle 时 dispose；**
-- 插件恢复的 handle 在正常运行期间保留并复用；
-- handle 的最终清理绑定插件/Harness 生命周期，而不是某条消息生命周期；
-- Harness `agents` Registry 始终是运行态真相源；并发恢复时复用已存在的 Agent，收到 `agent/disposed` 时淘汰旧 handle；
+- 恢复出的 Agent 归 Session Controller 所有，插件不得调用 `dispose()`，也不注册 `agent/disposed` 淘汰缓存；
+- Controller 负责并发恢复去重、预置组合和模型选择；插件只投递消息；
+- Harness `agents` Registry 始终是运行态真相源；
 - 正常通信必须保持 Session 在侧边栏、`@` 列表和 Harness store 中可见。
 
 插件不得归档、取消归档、改标题或删除目标 Session。一次消息只改变目标 Inbox 和正常运行状态。
@@ -318,9 +318,12 @@ Relay 本身既不要求回复，也不禁止回复。是否回传只由消息�
 | 侧 | 必需服务 | 缺失时行为 |
 |---|---|---|
 | Host | `agents`、`tools`、`sessionQuery` | 插件不加载，不自行扫描日志或仿造运行时 |
-| Client | `slots`、`timer`、`sessions`、`uiWorkspace`、`locale` | Client 扩展不加载；Host 工具仍可工作 |
+| Host（冷恢复） | `sessionController` | 在线投递与回执仍可用；冷 followup 返回受控错误，不自行调用 `agents.resume()` |
+| Host（可选） | `workspaceRegistry`、`sessionTitle` | 归档过滤或发送方标题降级，不影响消息身份与投递 |
+| Client | `slots`、`sessions`、`locale` | Client 扩展不加载；Host 工具仍可工作 |
+| Client（可选） | `uiWorkspace`、`configForms` | 发送方跳转或插件配置区静默降级，投递与回执不受影响 |
 
-Host 端插件配置使用 Cordis `Config` 的 `.volatile()` 字段。Harness settings 更新字段引用，Host 在渲染卡片时通过 `.get()` 读取当前值。Harness `0.2.2-rc.1` 起，第三方插件的 `Config` 不再自动出现在设置页；Plugin Client 通过 `plugins.bundle.config` 槽（key = `dsh-agent-message`）把 `showTechnicalDetails` 配置区直接渲染在插件详情页「详细介绍」与「包含的组件」之间，经 `ctx.inject(["configForms"])` 注入的 `ConfigFormController` 读写同一个 settings namespace，`configForms` 缺失时该入口静默不注册。Client 侧 `uiWorkspace` 只用于把发送方 Session ID 导航到前台；服务缺失时跳转静默降级，不影响投递与回执。
+Host 端插件配置使用 Cordis `Config` 的 `.volatile()` 字段。Harness settings 更新字段引用，Host 在渲染卡片时通过 `.get()` 读取当前值。第三方插件的 `Config` 不自动出现在设置页；Plugin Client 通过 `plugins.bundle.config` 槽（key = `dsh-agent-message`）把 `showTechnicalDetails` 配置区渲染在插件详情页的包介绍与组件行之间，经 `ctx.inject(["configForms"])` 注入的 `ConfigFormController` 读写同一个 settings namespace，`configForms` 缺失时该入口静默不注册。Client 侧 `uiWorkspace` 只用于把发送方 Session ID 导航到前台；服务缺失时跳转静默降级，不影响投递与回执。
 
 全局 `systemPrompt` 不属于核心必需依赖。发送准入应优先由简短、明确的工具描述表达，减少对所有正常对话的持续干扰。
 
@@ -339,7 +342,7 @@ Host 端插件配置使用 Cordis `Config` 的 `.volatile()` 字段。Harness se
 11. B 不发送 transport ack，只有正文要求时才回传业务内容；
 12. B 的回复不会自动触发 A 再向 B 发消息；
 13. `claimed`、idle 和普通 assistant 输出都不等于业务完成；
-14. cold send 只走公开 `resume + followup`；
+14. cold send 只走公开 `sessionController.resolveAgent() + followup`；
 15. cold Session 完成后保持正常可见，不因 idle dispose 从侧边栏或 `@` 消失；
 16. 插件不修改归档、标题、血缘和其他 Session 产品属性；
 17. Client DOM 美化失效时，消息投递、来源和权限仍然正确；
@@ -358,7 +361,7 @@ pnpm run test:web-smoke
 pnpm peers check
 ```
 
-`test:web-smoke` 启动当前 Web Profile，验证组合中只有一份 Harness 原生 `ui-reference` 与本插件，并检查首页 HTTP 200；它不替代真实浏览器交互。`scripts/verify-0.2.mjs` / `verify-0.2-web.mjs` 用本机捆绑的 `dsh` CLI 在 `dsh-msg-*` 临时 profile 里安装当前 checkout 做真机校验，不触碰既有 profile。
+`test:web-smoke` 启动当前 Web Profile，验证组合中只有一份 Harness 原生 `ui-reference` 与本插件，并检查首页 HTTP 200；它不替代真实浏览器交互。`scripts/verify-0.2.mjs` / `verify-0.2-web.mjs` 保留历史名称，用本机捆绑的 `dsh` CLI 在 `dsh-msg-*` 临时 profile 里安装当前 checkout 做真机校验，不触碰既有 profile；0.3 发布前需在 0.3 宿主上重跑。
 
 2026-08-31 在 Harness `0.1.1-rc.2` 上使用两个 `DeepSeek-V4-Flash + Low` 会话完成真实浏览器冒烟：
 
@@ -381,3 +384,10 @@ pnpm peers check
 - 真实浏览器（临时 web profile）：client `apply` 生效（插件样式表存在）、reload 后无 JS 错误、插件页显示组件运行中；0.2.2 新增的插件富文本详情可正常渲染 README。复制 Session ID 已改由 Harness 原生能力提供，插件不再注册 `conversation.session.header.actions` 按钮。
 - 设置入口：0.2.2 插件管理页按 `plugins.bundle.config` 槽渲染插件包配置区；插件已在 `dsh-agent-message` 注册表单（插件详情页可见），配置值仍由 Harness settings 文档持有（`Config` 的 `.volatile()` 字段原地生效）。
 - 清理：移除 0.2.1/0.2.2 聊天 DOM 中均不存在的 `[data-disclosure-row]` 自动展开路径；移除 Harness 已不读取的 `dshx.contributes` 清单字段。
+
+2026-12-13 针对 Harness `0.3.0-rc.1` 完成静态合同比对与隔离回归（**尚未做真机验证**）：
+
+- 对照官方 `deepseek-ai/deepseek-harness` tag `dsh-v0.3.0-rc.1`：冷恢复改用 `ctx.sessionController.resolveAgent()`；该接口内部完成会话观察、按 `agentPreset` projection 组合预置、并发恢复去重，并以保留下来的 session 模型选择调用 `agents.resume()`；插件不再传 `agentOptions` 快照、不再持有 handle。
+- 回执在线改读 `Session.readEvents(inheritedEventCount)`，离线改读 `sessionQuery.readSession()` 的 `inheritedEventCount`；不再调用已弃用的 `Session.ownEvents()` / `observation.events`，也不再回退旧 `header.seedLength`。
+- 依赖与 lockfile：`devDependencies` 为 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-tools` 0.3.0-rc.1、`@deepseek-ai/schemastery` 3.20.0、`@deepseek-ai/cordis` 4.2.0；`pnpm-lock.yaml` 由项目锁定的 pnpm 11.1.1 在隔离副本中重新生成，并以 `--frozen-lockfile --ignore-scripts` 安装验证。
+- 在隔离副本中用 portable Node 24.22.3、真实 `dsh-tools`/`dsh-llm` 0.3.0-rc.1 包与合成 Host 上下文运行 `pnpm test`：**61/61 通过**（Host 44 + Client 16 + 发布包 1），覆盖 resolveAgent 冷恢复、并发共享、取消、归档/子代理恢复前后复检、回执边界、工具集与 Windows 发布包测试；`pnpm peers check` 无问题。**尚未执行**真实 0.3 宿主、Web 浏览器与 0.3 真机脚本。
