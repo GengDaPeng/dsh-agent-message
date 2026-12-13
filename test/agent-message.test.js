@@ -315,13 +315,20 @@ test('恢复失败不占用 60 秒投递配额', async () => {
   assert.equal(target.inbox.nextTurn.length, 10)
 })
 
-test('发送工具不再暴露 leave/wake 模式', async () => {
+test('发送工具不再暴露 leave/wake 模式，mode 说明引导按意图选择', async () => {
   const sender = liveAgent('sender')
   const target = liveAgent('target')
   const { tools } = setup({ agents: [sender, target] })
   const send = tools.get('send_agent_message')
 
-  assert.deepEqual(send.parameters.properties.mode.enum, ['followup', 'inject', 'steer'])
+  const mode = send.parameters.properties.mode
+  assert.deepEqual(mode.enum, ['followup', 'inject', 'steer'])
+  assert.match(mode.description, /按用户意图选择/)
+  assert.match(mode.description, /无需先查状态/)
+  assert.match(mode.description, /普通转告.*followup/)
+  assert.match(mode.description, /立即纠正当前工作.*steer/)
+  assert.match(mode.description, /不打断.*inject/)
+  assert.match(mode.description, /后两者仅限运行中的目标/)
   await assert.rejects(send.execute(
     { to: 'target', content: '稍后处理', mode: 'leave' },
     { agent: sender },
@@ -359,6 +366,44 @@ test('idle 会话拒绝 inject 和 steer 且不改变 Inbox', async () => {
     )
   }
   assert.equal(target.inbox.nextStep.length, 0)
+})
+
+test('列表快照显示 running 而实际发送时目标已 idle，拒绝 steer 和 inject 且不再查列表', async () => {
+  const sender = liveAgent('session-sender')
+  const target = liveAgent('session-stale')
+  target.status = 'running'
+  let listCalls = 0
+  const { tools } = setup({
+    agents: [sender, target],
+    services: {
+      sessionQuery: {
+        listSessions: async () => {
+          listCalls += 1
+          return [{ header: { id: target.id, cwd: '/test' } }]
+        },
+        readTitleSnapshots: async () => [],
+      },
+    },
+  })
+  const send = tools.get('send_agent_message')
+
+  const [row] = await tools.get('list_peer_agents').execute({}, { agent: sender })
+  assert.equal(row.id, target.id)
+  assert.equal(row.status, 'running')
+
+  // 列表曾显示 running；实际发送前目标已转 idle，Host 仍按当前状态拒绝。
+  target.status = 'idle'
+  for (const mode of ['inject', 'steer']) {
+    await assert.rejects(
+      send.execute({ to: row.id, content: '状态已过期', mode }, { agent: sender }),
+      new RegExp(mode + '.*running.*未投递.*followup'),
+    )
+  }
+  assert.equal(target.inbox.nextStep.length, 0)
+  assert.equal(target.inbox.nextTurn.length, 0)
+  assert.equal(target.wakeCount, 0)
+  assert.equal(target.status, 'idle')
+  assert.equal(listCalls, 1)
 })
 
 test('离线会话拒绝 inject 和 steer 且不会被恢复', async () => {

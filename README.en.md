@@ -12,7 +12,7 @@ English | [中文](./README.md)
 
 In DeepSeek Harness, a single process hosts multiple Agent sessions at once. This plugin equips each session with three tools so they can "message" each other:
 
-- Before sending, first **list every sendable independent session** (non-archived, excluding actual subagents, including offline sessions that have not been reopened), and find the target by its title;
+- When the target ID is missing, first **list every sendable independent session** (non-archived, excluding actual subagents, including offline sessions that have not been reopened) and find the target by its title;
 - Once found, **deliver the message to the target session** — ordinary messages always enter a new independent turn; if the target is offline (not loaded since the last process restart), the plugin restores it through the public Session Controller `resolveAgent()` and then delivers; the restored Agent stays resident under Harness ownership;
 - When needed, **query the delivery status of a message on demand** (queued / claimed / discarded / unknown), with the target runtime status reported separately for supervision scenarios.
 
@@ -58,6 +58,8 @@ Relay messages are rendered natively by Harness (a request row that triggered a 
 | `followup` | Same as the default; queue directly when online, or restore and queue when offline |
 | `steer` | Intervene in the target's current work immediately (`running` sessions only) |
 | `inject` | Add next-step context without interrupting the current goal (`running` sessions only) |
+
+When the target ID is known, the Agent chooses a mode from your request and sends without a separate status lookup. The session list is a snapshot. At send time, the plugin rejects `steer` and `inject` for idle or offline targets. It never switches to `followup` automatically.
 
 **Archived sessions and actual subagents are always rejected**; ordinary forks remain independent and sendable. Sending to yourself is also rejected.
 
