@@ -105,6 +105,34 @@ function setup({ agents: initialAgents = [], services = {}, config = {} } = {}) 
   }
 }
 
+/** list_peer_agents 测试工厂：cwd 精确匹配的 sessionQuery 替身，记录调用与 signal。 */
+function listSetup({ records = [], titles = new Map(), agents = [], archivedSessionIds = [] } = {}) {
+  const calls = {}
+  const query = {
+    listSessions: async (signal) => {
+      calls.list = (calls.list ?? 0) + 1
+      calls.listSignal = signal
+      return records
+    },
+    filterSessions: async (filters, signal) => {
+      calls.filters = filters
+      calls.filterSignal = signal
+      return records.filter((record) => filters.every((f) => f.kind !== 'cwd' || f.values.includes(record.header.cwd)))
+    },
+    readTitleSnapshots: async (ids, signal) => {
+      calls.titleIds = ids
+      calls.titleSignal = signal
+      return ids.map((id) => ({
+        sessionId: id,
+        status: 'fulfilled',
+        value: { session: records.find((record) => record.header.id === id).header, title: { title: titles.get(id) } },
+      }))
+    },
+  }
+  const { tools } = setup({ agents, services: { sessionQuery: query, workspaceRegistry: { archivedSessionIds } } })
+  return { calls, list: tools.get('list_peer_agents') }
+}
+
 test('普通发送只需简短确认，回执按授权查询', () => {
   const { tools } = setup()
   const send = tools.get('send_agent_message')
@@ -387,9 +415,15 @@ test('列表快照显示 running 而实际发送时目标已 idle，拒绝 steer
   })
   const send = tools.get('send_agent_message')
 
-  const [row] = await tools.get('list_peer_agents').execute({}, { agent: sender })
+  const listing = await tools.get('list_peer_agents').execute({}, { agent: sender })
+  assert.equal(listing.total, 1)
+  assert.equal(listing.truncated, false)
+  const [row] = listing.items
   assert.equal(row.id, target.id)
   assert.equal(row.status, 'running')
+  const rendered = tools.get('list_peer_agents').output.render({}, listing)
+  assert.equal(rendered[0].text.includes('\n'), false, '列表输出应为紧凑 JSON')
+  assert.deepEqual(JSON.parse(rendered[0].text), listing)
 
   // 列表曾显示 running；实际发送前目标已转 idle，Host 仍按当前状态拒绝。
   target.status = 'idle'
@@ -482,7 +516,7 @@ test('旧 form 配置不能把 Agent 消息改写成人类 user 来源', async (
   })
 })
 
-test('会话列表使用 sessionQuery，保留普通 fork 并过滤真子代理与归档', async () => {
+test('会话列表使用 sessionQuery，保留普通 fork 并过滤自身、真子代理与归档', async () => {
   const self = liveAgent('session-self')
   const running = liveAgent('session-running')
   running.status = 'running'
@@ -498,35 +532,124 @@ test('会话列表使用 sessionQuery，保留普通 fork 并过滤真子代理�
     ['session-running', '运行中'],
     ['session-fork', '独立分叉会话'],
   ])
-  let listCalls = 0
-  let titleIds
-  const { tools } = setup({
-    agents: [self, running],
-    services: {
-      workspaceRegistry: { archivedSessionIds: ['session-archived'] },
-      sessionQuery: {
-        listSessions: async () => { listCalls += 1; return records },
-        readTitleSnapshots: async (ids) => {
-          titleIds = ids
-          return ids.map((id) => ({
-            sessionId: id,
-            status: 'fulfilled',
-            value: { session: records.find((record) => record.header.id === id).header, title: { title: titles.get(id) } },
-          }))
-        },
-      },
-    },
-  })
+  const { list, calls } = listSetup({ records, titles, agents: [self, running], archivedSessionIds: ['session-archived'] })
+  const result = await list.execute({}, { agent: self })
 
-  const result = await tools.get('list_peer_agents').execute({}, { agent: self })
-
-  assert.deepEqual(result, [
+  assert.deepEqual(result.items, [
     { id: 'session-running', title: '运行中', cwd: '/running', status: 'running', kind: 'peer', self: false },
-    { id: 'session-self', title: '自己', cwd: '/self', status: 'idle', kind: 'peer', self: true },
     { id: 'session-fork', title: '独立分叉会话', cwd: '/fork', status: 'offline', kind: 'peer', self: false },
   ])
-  assert.equal(listCalls, 1)
-  assert.deepEqual(titleIds, ['session-self', 'session-running', 'session-fork'])
+  assert.equal(result.total, 2)
+  assert.equal(result.truncated, false)
+  assert.equal(calls.list, 1)
+  assert.deepEqual(calls.titleIds, ['session-running', 'session-fork'])
+})
+
+test('组合筛选：目录精确、状态、去空白与大小写、标题字面预过滤', async () => {
+  const self = liveAgent('session-self')
+  const idle = liveAgent('session-idle')
+  const records = [
+    { header: { id: 'session-self', cwd: '/work' } },
+    { header: { id: 'session-idle', cwd: '/work' } },
+    { header: { id: 'session-running', cwd: '/work' } },
+    { header: { id: 'session-literal', cwd: '/work' } },
+    { header: { id: 'session-workspace', cwd: '/workspace' } },
+  ]
+  const titles = new Map([
+    ['session-self', 'Refactor [qa] Plan'],
+    ['session-idle', 'Refactor Plan'],
+    ['session-literal', 'Fix [qa] Bug'],
+    ['session-workspace', 'Fix [qa] Bug'],
+  ])
+  const { calls, list } = listSetup({ records, titles, agents: [self, idle] })
+  const signal = new AbortController().signal
+  const result = await list.execute({ query: '  Refactor  ', cwd: '/work', status: 'idle' }, { agent: self, signal })
+  assert.deepEqual(calls.filters, [{ kind: 'cwd', values: ['/work'] }])
+  assert.equal(calls.list, undefined)
+  assert.equal(calls.filterSignal, signal)
+  assert.equal(calls.titleSignal, signal)
+  assert.deepEqual(calls.titleIds, ['session-idle'], '标题只读目录与状态过滤后的候选')
+  assert.deepEqual(result.items, [
+    { id: 'session-idle', title: 'Refactor Plan', cwd: '/work', status: 'idle', kind: 'peer', self: false },
+  ])
+  assert.deepEqual({ total: result.total, truncated: result.truncated }, { total: 1, truncated: false })
+  // query 去空白、忽略大小写并按字面匹配（正则元字符不展开）；自身命中筛选也不出现。
+  const literal = await list.execute({ query: '[qa] bug', cwd: '/work' }, { agent: self })
+  assert.deepEqual(literal.items.map((row) => row.id), ['session-literal'])
+})
+
+test('默认截断为 20 条并标记 truncated，limit 可放大到 100', async () => {
+  const self = liveAgent('session-self')
+  const records = Array.from({ length: 25 }, (_, i) => ({ header: { id: 'session-s' + String(i + 1).padStart(2, '0'), cwd: '/w' } }))
+  const { list } = listSetup({ records, agents: [self] })
+
+  const def = await list.execute({}, { agent: self })
+  assert.deepEqual(
+    { total: def.total, truncated: def.truncated, count: def.items.length, first: def.items[0].id },
+    { total: 25, truncated: true, count: 20, first: 'session-s01' },
+  )
+  const capped = await list.execute({ limit: 100 }, { agent: self })
+  assert.deepEqual(
+    { count: capped.items.length, total: capped.total, truncated: capped.truncated },
+    { count: 25, total: 25, truncated: false },
+  )
+})
+
+test('先按状态、标题和 ID 排序再截断', async () => {
+  const self = liveAgent('session-self')
+  const running = liveAgent('session-b')
+  running.status = 'running'
+  const records = ['session-d', 'session-c', 'session-a', 'session-b'].map((id) => ({ header: { id, cwd: '/w' } }))
+  const titles = new Map([['session-a', '同名 A'], ['session-b', '同名 Z'], ['session-c', '同名 A'], ['session-d', '同名 Z']])
+  const { list } = listSetup({ records, titles, agents: [self, running] })
+
+  const result = await list.execute({ query: '同名', limit: 3 }, { agent: self })
+  assert.deepEqual(result.items.map((row) => row.id), ['session-b', 'session-a', 'session-c'])
+  assert.deepEqual({ total: result.total, truncated: result.truncated }, { total: 4, truncated: true })
+})
+
+test('无候选不读标题；无标题保留占位名且不被标题搜索命中', async () => {
+  const self = liveAgent('session-self')
+  const records = [
+    { header: { id: 'session-idle', cwd: '/w' } },
+    { header: { id: 'session-abcdef123456', cwd: '/w' } },
+  ]
+  const titles = new Map([['session-idle', '别的任务']])
+  const { calls, list } = listSetup({ records, titles, agents: [self] })
+
+  const noRunning = await list.execute({ status: 'running' }, { agent: self })
+  assert.deepEqual(noRunning, { items: [], total: 0, truncated: false })
+  assert.equal(calls.titleIds, undefined, '无候选时不应读取标题')
+  const listed = await list.execute({}, { agent: self })
+  assert.deepEqual(listed.items.map((row) => row.id).sort(), ['session-abcdef123456', 'session-idle'])
+  assert.equal(listed.items.find((row) => row.id === 'session-abcdef123456').title, '(无标题 · abcdef12)')
+  assert.equal(listed.total, 2)
+  const searched = await list.execute({ query: '无标题' }, { agent: self })
+  assert.deepEqual(searched, { items: [], total: 0, truncated: false })
+})
+
+test('非法输入受控失败且不发起查询', async () => {
+  const self = liveAgent('session-self')
+  const { calls, list } = listSetup({ agents: [self] })
+  const call = (args) => list.execute(args, { agent: self })
+
+  for (const bad of [0, 101]) await assert.rejects(call({ limit: bad }), /limit 必须在 1 到 100 之间/)
+  await assert.rejects(call({ limit: 1.5 }), /must be an integer/)
+  await assert.rejects(call({ status: 'busy' }), /must be one of/)
+  await assert.rejects(call({ cwd: '   ' }), /cwd 不能为空或全为空白/)
+  await assert.rejects(call({ query: '  ' }), /query 不能为空或全为空白/)
+  assert.equal(calls.list, undefined)
+  assert.equal(calls.filters, undefined)
+})
+
+test('目录查询期间取消时，不再读取标题', async () => {
+  const controller = new AbortController()
+  const { calls, list } = listSetup({ records: [{ header: { id: 'session-peer' } }] })
+  const result = list.execute({}, { agent: liveAgent('session-self'), signal: controller.signal })
+  controller.abort()
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.equal(calls.listSignal, controller.signal)
+  assert.equal(calls.titleIds, undefined)
 })
 
 test('插件不注册生命周期监听，恢复与常驻完全交给 Session Controller', async () => {

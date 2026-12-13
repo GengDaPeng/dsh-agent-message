@@ -18,8 +18,10 @@
  *   3. headless tool call  — `dsh --profile <p>` with the task on stdin; the
  *                            run uses `--json`, and the assertion is that the
  *                            model really called `list_peer_agents` and got a
- *                            completed tool result containing `session-…`
- *                            entries. This is the only step that spends a model
+ *                            completed tool result that parses as the payload
+ *                            `{items, total, truncated}` with well-formed
+ *                            entries; an empty candidate list is a valid
+ *                            result. This is the only step that spends a model
  *                            call, so it is opt-in via `--with-headless`.
  *
  * The headless template's default route is `deepseek-official`, which needs an
@@ -82,8 +84,8 @@ const TEMP_PROFILE_PREFIX = 'dsh-msg-'
 const SHIPPED_TEMPLATES = new Set(['acp', 'web', 'headless', 'sdk', 'sdk-minimal'])
 const DEFAULT_TASK = [
   '请调用 list_peer_agents 工具（必须实际调用，不要跳过），',
-  '然后把工具返回的结果原样逐行列出，包含每个会话的 id（session- 开头）和标题；',
-  '不要编造，不要省略，不要总结成一句话。',
+  '然后把工具返回的 JSON 结果原样输出，不要编造，不要省略，不要总结成一句话；',
+  '如果没有候选会话，原样输出空的返回结果即可。',
 ].join('')
 
 const FAILURE_PATTERNS = [
@@ -386,16 +388,30 @@ async function step3(options) {
   const call = events.find((event) => event.type === 'tool_call' && event.tool === 'list_peer_agents')
   const toolResult = call === undefined ? undefined : events.find((event) => event.type === 'tool_result' && event.callId === call.callId)
   const toolText = typeof toolResult?.result === 'string' ? toolResult.result : ''
-  const sessions = [...new Set([...toolText.matchAll(/session-[A-Za-z0-9_-]+/g)].map((match) => match[0]))]
+  let payload
+  try {
+    payload = JSON.parse(toolText)
+  } catch {
+    // Keep the tool diagnostics below even for missing or malformed JSON.
+  }
+  const { items, total, truncated } = payload ?? {}
+  const shapeOk = Array.isArray(items) && items.length <= 100
+    && Number.isInteger(total) && total >= items.length
+    && truncated === (total > items.length) && (total === 0 || items.length > 0)
+    && items.every((item) => typeof item?.id === 'string' && item.id !== '' && item.id !== sessionId
+      && typeof item.title === 'string' && typeof item.cwd === 'string'
+      && item.kind === 'peer' && item.self === false
+      && ['running', 'idle', 'offline'].includes(item.status))
+  const peerSessions = shapeOk ? items.map((item) => item.id) : []
   const runError = events.find((event) => event.type === 'status' && event.reason?.kind === 'error')?.reason?.error?.message
-  const ok = result.code === 0 && call !== undefined && toolResult?.status === 'completed' && sessions.length > 0
+  const ok = result.code === 0 && call !== undefined && toolResult?.status === 'completed' && shapeOk
 
   const notes = [
     `exit code: ${result.code}`,
     `session id: ${sessionId ?? 'unknown'}`,
     `list_peer_agents called: ${call !== undefined}`,
     `tool result status: ${toolResult?.status ?? 'missing'}`,
-    `session- ids in tool result: ${sessions.length ? sessions.join(', ') : 'none'}`,
+    `payload shape ok: ${shapeOk} (items: ${items?.length ?? 'n/a'}, total: ${total ?? 'n/a'}, truncated: ${truncated ?? 'n/a'})`,
     `failed llm/tool calls: ${events.filter((event) => event.type === 'tool_result' && event.status !== 'completed').length}`,
   ]
   if (runError !== undefined) notes.push(`run error: ${runError}`)
@@ -404,12 +420,12 @@ async function step3(options) {
     sessionId,
     toolCalled: call !== undefined,
     toolStatus: toolResult?.status,
-    peerSessions: sessions,
+    peerSessions,
     stdoutTail: result.stdout.slice(-4000),
     stderrTail: result.stderr.slice(-2000),
   })
   process.stdout.write('  --- list_peer_agents tool result (head) ---\n')
-  for (const line of toolText.split('\n').slice(0, 24)) process.stdout.write(`  | ${line}\n`)
+  for (const line of toolText.slice(0, 1000).split('\n').slice(0, 24)) process.stdout.write(`  | ${line}\n`)
   if (result.stderr.trim() !== '') dumpRaw('stderr tail', result.stderr.slice(-1500))
   return ok
 }

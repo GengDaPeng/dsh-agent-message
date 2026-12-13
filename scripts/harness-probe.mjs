@@ -1,18 +1,23 @@
 // Loaded only by the temporary Web profile in verify-harness.mjs.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 
 export const name = 'agent-message-integration'
-export const inject = ['agents', 'tools', 'sessionController', 'sessionQuery']
+export const inject = ['agents', 'tools', 'sessionController', 'sessionQuery', 'sessionTitle']
 
 // A deliberately unregistered provider lets the real Inbox claim messages offline.
 const selection = { provider: 'integration-offline', model: 'fixture' }
+// list_peer_agents 合同：query 仅大小写不敏感匹配标题、cwd 精确匹配官方创建目录、
+// items 只含其他可发会话（不含调用方自己），空列表是有效结果。
+const PEER_TITLE = 'Peer QA 测试'
+const DECOY_TITLE = 'Peer QA 干扰会话'
 
 async function verify(ctx) {
-  const cwd = process.env.DSH_HOME
+  // 宿主可能规范化路径（如 /var -> /private/var），以创建时官方记录的目录为准。
+  const cwd = await realpath(process.env.DSH_HOME)
   const state = join(cwd, 'test-sessions.json')
   const phase = process.env.DSH_MSG_PHASE
   const controller = ctx.sessionController
@@ -23,13 +28,17 @@ async function verify(ctx) {
   if (phase === 'create') {
     const { sessionId: sender } = await controller.create({ cwd })
     const { sessionId: receiver } = await controller.create({ cwd })
+    const { sessionId: decoy } = await controller.create({ cwd })
     ctx.agents.get(receiver).model.select(selection)
-    await writeFile(state, JSON.stringify({ sender, receiver }))
+    // 用官方入口固定标题：query/cwd 过滤断言依赖可预期的标题。
+    await ctx.sessionTitle.rename(ctx.agents.get(receiver).session, PEER_TITLE)
+    await ctx.sessionTitle.rename(ctx.agents.get(decoy).session, DECOY_TITLE)
+    await writeFile(state, JSON.stringify({ sender, receiver, decoy }))
     return
   }
 
   const session = JSON.parse(await readFile(state, 'utf8'))
-  const { sender, receiver } = session
+  const { sender, receiver, decoy } = session
   const { agent } = await controller.resolveAgent(sender)
   assert.ok(agent)
   assert.equal(ctx.agents.get(receiver), undefined)
@@ -86,8 +95,25 @@ async function verify(ctx) {
   }
 
   assert.equal(phase, 'deliver')
+  const receiverRow = { id: receiver, title: PEER_TITLE, cwd, status: 'offline', kind: 'peer', self: false }
   const peers = await call('list_peer_agents', {})
-  assert.equal(peers.find(row => row.id === receiver)?.status, 'offline')
+  assert.deepEqual(peers.items.map((row) => row.id).sort(), [receiver, decoy].sort())
+  assert.equal(peers.total, 2)
+  assert.equal(peers.truncated, false)
+  const limited = await call('list_peer_agents', { cwd, limit: 1 })
+  assert.equal(limited.items.length, 1)
+  assert.equal(limited.total, 2)
+  assert.equal(limited.truncated, true)
+  assert.deepEqual(await call('list_peer_agents', { query: 'peer qa 测试', cwd, status: 'offline', limit: 5 }), {
+    items: [receiverRow], total: 1, truncated: false,
+  })
+  assert.deepEqual(
+    await call('list_peer_agents', { cwd: join(cwd, 'no-such-dir') }),
+    { items: [], total: 0, truncated: false },
+  )
+  assert.equal((await execute('list_peer_agents', { cwd, limit: 0 })).isError, true)
+  assert.equal(ctx.agents.get(receiver), undefined)
+  assert.equal(ctx.agents.get(decoy), undefined)
   await assertInactiveDeliveryRejected(receiver, 'offline')
 
   async function send(to, content) {

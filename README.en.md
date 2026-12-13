@@ -12,7 +12,7 @@ English | [中文](./README.md)
 
 In DeepSeek Harness, a single process hosts multiple Agent sessions at once. This plugin equips each session with three tools so they can "message" each other:
 
-- When the target ID is missing, first **list every sendable independent session** (non-archived, excluding actual subagents, including offline sessions that have not been reopened) and find the target by its title;
+- When you don't know the target ID, ask the Agent to find sessions by title, creation directory, or runtime status. Skip discovery when you already selected a session with `@`.
 - Once found, **deliver the message to the target session** — ordinary messages always enter a new independent turn; if the target is offline (not loaded since the last process restart), the plugin restores it through the public Session Controller `resolveAgent()` and then delivers; the restored Agent stays resident under Harness ownership;
 - When needed, **query the delivery status of a message on demand** (queued / claimed / discarded / unknown), with the target runtime status reported separately for supervision scenarios.
 
@@ -37,12 +37,24 @@ Both tools operate within one Harness process. Acceptance and claiming provide n
 
 | Capability | Description |
 |---|---|
-| `list_peer_agents` | List all **sendable independent sessions**: non-archived, excluding actual subagents while retaining ordinary forks; returns id, title, working directory, and runtime status |
+| `list_peer_agents` | Find other independent sessions, including regular forks. Excludes the caller, archived sessions, and subagents. |
 | `send_agent_message` | Send a message to a session id; `followup` creates an independent turn by default and offline targets are resumed automatically; explicit modes are `followup`, `inject`, and `steer` |
 | `check_delivery` | Query receipts for messages sent by this session (pending/claimed/discarded/unknown). A successful send first returns accepted. A failure before acceptance is a tool error. Explicit message ids remain queryable after restart |
 | Native Harness `@` session reference | Reuse Harness's structured Session Reference directly. The current Agent receives the stable Session ID plus a bounded, read-only snapshot marked as untrusted. Referencing alone does not send a message or wake the target |
 | Visible Agent message provenance | Relay keeps its true plugin provenance. Harness 0.3 renders it as a request row that triggered a new turn; once expanded, the plugin adds a clickable `From Session · <name>:` sender line and hides the model-addressing protocol header, with labels following the Harness language setting |
 | Delivery card settings | The Host declares a `Config` field with `.volatile()`; the plugin registers a configuration section on its bundle page through the `plugins.bundle.config` slot (between the package description and its rows), writing to the Harness settings document. Toggle delivery mode and target runtime details; `messageId` is always shown |
+
+### Find a target session
+
+> Show me up to five running sessions created in `/work/app` with “test” in the title.
+
+The Agent can call `list_peer_agents({"query":"test","cwd":"/work/app","status":"running","limit":5})`. All parameters are optional. Sessions must match every supplied filter.
+
+- `query` matches a literal substring of the title, ignoring case. Harness offers optional history search for message text.
+- `cwd` matches the original working directory exactly. Choose `running`, `idle`, or `offline` for `status`. Discovery never wakes a target.
+- `limit` defaults to 20 and accepts integers from 1 to 100. Running sessions come first, followed by idle and offline sessions. Within each group, results sort by title and then ID.
+
+The tool now returns `{items, total, truncated}`. Callers that previously read an array should read `items`. The `total` field counts all matches. When `truncated` is true, narrow the filters to see more specific results. Use `@` to disambiguate identical titles. Discovery alone never sends a message.
 
 ### Sender navigation example
 
@@ -118,7 +130,7 @@ Delivery paths of `send_agent_message`:
 - **Running-mode semantics**: users do not need to name a mode. The Agent selects `steer()` when the full request clearly asks for immediate intervention, or `inject()` when it clearly asks to add context without interrupting the current task. The target must actually be `running`; when intent is unclear, the Agent keeps the default `followup()`;
 - **Ordinary offline message**: restore the target through the public `sessionController.resolveAgent()` and call `followup()` on the returned Agent. The Session Controller keeps that Agent resident; the plugin neither holds nor disposes a handle. Restore failures are returned directly; the plugin does not forge core Inbox events as a fallback note. Restoration keeps the target session's recorded model selection and falls back to the current default only when the session never recorded one.
 
-Session enumeration, batched titles, and offline receipts use Harness's `sessionQuery.listSessions()`, `readTitleSnapshots()`, and `readSession()` respectively. `SessionId` is the only address; `parentSession` records fork lineage only, and only `origin: subagent` identifies an actual subagent. The plugin does not scan `sessionPersistence` directly to rebuild a parallel session directory.
+The plugin uses Harness's `sessionQuery` service. It calls `filterSessions()` when a directory is specified and `listSessions()` otherwise. It filters runtime status before fetching titles with `readTitleSnapshots()`. Offline receipts use `readSession()` separately. Discovery needs no additional index or experimental full-text search plugin. Delivery uses the full `SessionId`. Only `origin: subagent` identifies an actual subagent.
 
 After `send_agent_message` submits the native message to the target Inbox, it immediately returns `accepted` with the native `messageId`; both the terse tool result and the full tool card show a selectable `messageId` for copying, while the complete result also stays in tool presentation metadata. `check_delivery` then derives `pending` (still queued), `claimed` (claimed by a turn), `discarded` (cancelled), or `unknown` from Inbox events on demand. `claimed` is transport evidence only: it does not prove that the message was read, answered, or completed. Pre-admission failure remains a Harness tool error and writes nothing to the target Inbox. Runtime state is reported separately as `targetRuntimeStatus`, so unrelated Agent activity never changes the message state. A known `messageId` remains queryable from the target Inbox log after a process restart.
 

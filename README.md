@@ -12,7 +12,7 @@
 
 在 DeepSeek Harness 里，一个进程会同时挂着多个 Agent 会话。本插件给每个会话装上三个工具，让它们能互相"发消息"：
 
-- 缺少目标 ID 时，先**列出所有可发送的独立会话**（未归档、排除真实子代理，含离线未打开的），按标题找到目标；
+- 不知道目标 ID 时，让 Agent 按标题、创建目录和运行状态查找会话。已经用 `@` 选好目标时可以跳过查找。
 - 找到后，**把消息投递到目标会话**——普通消息统一进入独立的新 turn；目标离线（进程重启后还没打开）时，插件通过 Session Controller 的公开 `resolveAgent()` 恢复会话后再投递，恢复出的 Agent 由 Harness 保持常驻；
 - 需要时，可以**按需查询**某条消息的送达状态（排队中/已认领/被丢弃/未知），并单独查看目标是否正在运行，供监督场景使用。
 
@@ -37,12 +37,24 @@ Harness 0.3 的 Web 组合提供[原生跨会话工具](https://github.com/deeps
 
 | 能力 | 说明 |
 |---|---|
-| `list_peer_agents` | 列出所有**可发送**的独立会话：未归档、排除真实子代理；普通 fork 保留。返回 id、标题、工作目录和运行状态 |
+| `list_peer_agents` | 筛选其他独立会话。排除当前会话、归档会话和真实子代理，保留普通分叉。 |
 | `send_agent_message` | 给指定会话 ID 发消息；默认使用 `followup` 创建独立的新 turn，离线时自动恢复后投递；显式支持 `followup`、`inject`、`steer` |
 | `check_delivery` | 按需查询本会话发出的消息回执（pending/claimed/discarded/unknown）；发送成功时先返回 accepted，接纳前失败由工具错误表示；指定消息 ID 时支持重启后恢复查询 |
 | Harness 原生 `@` 会话引用 | 直接复用 Harness 的结构化 Session Reference；选择后当前 Agent 获得稳定 Session ID 和一份有界、只读、标记为不可信的会话快照。引用本身不会发送消息或唤醒目标 |
 | 可见的 Agent 消息来源 | relay 仍保留真实的插件来源；Harness 0.3 把它渲染成引发新 turn 的「收到执行请求」行，插件在该行展开后补出可点击的 `来自会话 · <名称>:` 发送方行，并隐藏模型寻址用的协议首行，文案跟随 Harness 语言设置 |
 | 投递卡片设置 | Host 端声明 `Config` 的 `.volatile()` 字段；插件在「插件页 → dsh-agent-message 详情页」注册配置区（`plugins.bundle.config` 槽，位于包介绍与组件行之间），写入 Harness settings 文档；可切换是否显示投递模式和目标运行状态，`messageId` 始终显示 |
+
+### 查找目标会话
+
+> 找一下 `/work/app` 目录下标题含「测试」、正在运行的会话，最多列出 5 个。
+
+Agent 可调用 `list_peer_agents({"query":"测试","cwd":"/work/app","status":"running","limit":5})`。所有参数都可省略，提供的条件必须同时满足。
+
+- `query` 在标题中查找连续文字，忽略大小写。需要查找正文时，可另行启用 Harness 的历史搜索。
+- `cwd` 精确匹配会话创建目录。`status` 可选 `running`、`idle` 或 `offline`。查找不会唤醒目标。
+- `limit` 默认为 20，可填 1 到 100 的整数。结果按运行中、空闲、离线分组，同组按标题和 ID 排序。
+
+工具现在返回 `{items, total, truncated}`，原先读取数组的调用方请改读 `items`。`total` 是匹配总数，`truncated: true` 表示只返回了部分结果。此时可缩小范围，重名难以区分时请用 `@` 指定目标。查询本身不会发送消息。
 
 ### 发送方导航示例
 
@@ -119,7 +131,7 @@ dsh plugin --profile web add github:GengDaPeng/dsh-agent-message
 - **运行中高级语义**：用户无需说出模式名；Agent 根据整句话判断，明确要求立即介入时使用 `steer()`，明确要求不打断当前任务、只补充上下文时使用 `inject()`；目标必须确实为 `running`，判断不清时仍使用默认 `followup()`；
 - **离线普通消息**：通过公开 `sessionController.resolveAgent()` 恢复目标并取得 Agent，再调用 `followup()`；恢复出的 Agent 由 Session Controller 保持常驻，插件不持有也不释放 handle。恢复失败直接返回失败，不伪造核心 Inbox 事件作为留言。恢复会保留目标会话记录的模型选择；目标从未记录过选择时才使用当前默认模型。
 
-会话枚举、批量标题和离线回执分别使用 Harness 的 `sessionQuery.listSessions()`、`readTitleSnapshots()` 与 `readSession()`。`SessionId` 是唯一地址；`parentSession` 只记录分叉血缘，只有 `origin: subagent` 才会被识别为真实子代理。插件不直接扫描 `sessionPersistence` 重建另一份会话目录。
+插件通过 Harness 的 `sessionQuery` 发现会话。指定目录时调用 `filterSessions()`，否则调用 `listSessions()`。筛选运行状态后用 `readTitleSnapshots()` 读取候选标题，离线回执另用 `readSession()`。插件不建立额外索引，也不依赖实验性全文搜索。投递只认完整的 `SessionId`，仅 `origin: subagent` 的会话被视为真实子代理。
 
 `send_agent_message` 成功把原生消息提交给目标 Inbox 后立即返回 `accepted` 和该消息的原生 `messageId`；精简工具结果和完整工具卡片都会显示可选择复制的 `messageId`，完整结果同时保留在工具呈现元数据中。`check_delivery` 根据 Inbox 事件按需返回 `pending`（仍在排队）、`claimed`（已被某轮认领）、`discarded`（被取消）或 `unknown`。`claimed` 只是传输证据，不表示已读、回复或任务完成。接纳前失败由 Harness 工具错误表示，不写入目标 Inbox。目标是否正在运行通过独立的 `targetRuntimeStatus` 返回，不把 Agent 的整体运行状态误当成某条消息正在处理。指定 `messageId` 时可从目标现有 Inbox 日志恢复状态，因此进程重启后仍可查询。
 
