@@ -98,10 +98,10 @@ The plugin ships a `cordis.patch.yml` (pointed to by `dsh.bundle.patch` in `pack
 
 1. Type `@` in session A's composer and choose the target session from Harness's native candidate menu;
 2. Harness gives A a bounded, read-only, untrusted snapshot of that Session, but does not message or wake B. A calls `send_agent_message` only when the current request or an orchestration responsibility already granted by the user explicitly requires cross-session communication. For example, `@B tell it to stop after opening the draft PR` sends, while `@B analyze its latest conversation result` only uses the referenced snapshot;
-3. For an explicit forwarding request, A only delivers and reports whether the message was accepted or failed. It must not execute the forwarded task itself or ask B for an extra acknowledgement. B sends a message to `senderSessionId` only when the body explicitly asks it to return business content;
+3. When you only ask to relay a message, A replies briefly with "Sent." on success and explains the reason on failure. A does not check the receipt on its own or ask you whether to check. A does not execute the task itself and does not ask B for an acknowledgement. B replies to `senderSessionId` only when the message body explicitly asks for the business result back;
 4. You can still ask the Agent to call `list_peer_agents` and send directly with a full session id;
 5. Session B receives a native `UserMessage` with a typed relay source plus a minimal Host-generated source header on the first body line, so B does not have to guess the sender. The Client presents it as a visible Agent message card whose header opens the sender session;
-6. (Supervision) Say "check the status of my messages to `<session id>`" — it calls `check_delivery`.
+6. Only when you explicitly ask or an already authorized tracking task needs it, A uses `check_delivery` to check receipts. A single query just reports the current state.
 
 ## How it works
 

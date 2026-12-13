@@ -105,6 +105,17 @@ function setup({ agents: initialAgents = [], services = {}, config = {} } = {}) 
   }
 }
 
+test('普通发送只需简短确认，回执按授权查询', () => {
+  const { tools } = setup()
+  const send = tools.get('send_agent_message')
+  assert.match(send.description, /只要求发送.*简短回复/)
+  assert.match(send.description, /不列 ID.*不查回执.*不追问/)
+
+  const check = tools.get('check_delivery')
+  assert.match(check.description, /用户明确要求.*已授权的跟踪任务/)
+  assert.match(check.description, /单次查询.*不主动轮询/)
+})
+
 test('插件不注册全局提示，发送语义只存在于工具合同', () => {
   let sections = 0
   setup({

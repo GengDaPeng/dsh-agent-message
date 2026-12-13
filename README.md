@@ -99,10 +99,10 @@ dsh plugin --profile web add github:GengDaPeng/dsh-agent-message
 
 1. 在会话 A 的输入框中键入 `@`，从 Harness 原生候选菜单中选择目标会话；
 2. Harness 会把该 Session 的有界、只读、不可信快照提供给 A，但不会向 B 发消息或唤醒 B。只有当前请求或用户已授予的编排职责明确要求跨会话传递信息时，A 才调用 `send_agent_message`。例如 `@B 告诉他最后提交 PR draft 就停止` 会发送；`@B 帮我分析他最新的对话结果` 只使用引用快照；
-3. 显式要求转告时，A 只负责投递并报告“已接受”或失败，不代为执行被转发的任务，也不要求 B 额外回复“收到”；如果正文明确要求 B 把业务内容返回 A，B 才向 `senderSessionId` 发送消息；
+3. 你只要求转告时，A 成功后简短回复「已发送」，失败时说明原因。A 不主动查回执，也不问你要不要查。A 不代为执行任务，不要求 B 回复「收到」。只有消息正文明确要求回传业务结果时，B 才向 `senderSessionId` 回复。
 4. 也可以让 Agent 调 `list_peer_agents`，再用完整会话 ID 直接发送；
 5. 会话 B 收到的是带 typed relay source 的原生 `UserMessage`；正文首行还有 Host 生成的最小来源协议，B 不需要猜测发送方；Client 将其显示为可见 Agent 消息卡片，并可从消息头打开发送方会话；
-6. （监督场景）说「查一下我发给 `<会话ID>` 的消息状态」——它会调 `check_delivery`。
+6. 只有你明确要求或已授权的跟踪任务需要时，A 才用 `check_delivery` 查回执。单次查询只报告当前状态。
 
 ## 原理
 
