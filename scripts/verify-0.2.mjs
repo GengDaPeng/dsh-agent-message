@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-environment acceptance for dsh-agent-message on DeepSeek Harness 0.3.
+ * Real-environment acceptance for dsh-agent-message on DeepSeek Harness 0.4.
  *
  * The script drives the *installed* bundled CLI (default:
  * `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`)

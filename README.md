@@ -20,7 +20,7 @@
 
 ## 什么时候需要安装插件
 
-Harness 0.3 的 Web 组合提供[原生跨会话工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/user/session-control.zh.md) `session_send_message`，默认关闭。启用后，知道目标 ID 就能发送文本并获得入队 ID。只需要偶尔转告一句话时，可以直接用它。
+Harness 0.4 的 Web 组合提供[原生跨会话工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/docs/user/session-control.zh.md) `session_send_message`，默认关闭。启用后，知道目标 ID 就能发送文本并获得入队 ID。只需要偶尔转告一句话时，可以直接用它。
 
 如果开发会话正在跑测试，你可以用插件把下一项任务排到独立一轮，也可以立即纠正当前方向。之后凭消息 ID 查看这条消息是否被领取。安装插件后可以保持原生工具关闭。
 
@@ -41,7 +41,7 @@ Harness 0.3 的 Web 组合提供[原生跨会话工具](https://github.com/deeps
 | `send_agent_message` | 给指定会话 ID 发消息；默认使用 `followup` 创建独立的新 turn，离线时自动恢复后投递；显式支持 `followup`、`inject`、`steer` |
 | `check_delivery` | 按需查询本会话发出的消息回执（pending/claimed/discarded/unknown）；发送成功时先返回 accepted，接纳前失败由工具错误表示；指定消息 ID 时支持重启后恢复查询 |
 | Harness 原生 `@` 会话引用 | 直接复用 Harness 的结构化 Session Reference；选择后当前 Agent 获得稳定 Session ID 和一份有界、只读、标记为不可信的会话快照。引用本身不会发送消息或唤醒目标 |
-| 可见的 Agent 消息来源 | relay 仍保留真实的插件来源；Harness 0.3 把它渲染成引发新 turn 的「收到执行请求」行，插件在该行展开后补出可点击的 `来自会话 · <名称>:` 发送方行，并隐藏模型寻址用的协议首行，文案跟随 Harness 语言设置 |
+| 可见的 Agent 消息来源 | relay 仍保留真实的插件来源。Harness 0.4 对 context 注入的原生 `RelayBody` 已显示「来自会话 <Session ID>」；插件把它解析为标题、补成可点击的 `来自会话 · <名称>:` 发送方行并隐藏模型寻址用的协议首行。默认 `followup` 唤醒新 turn 时仍渲染为由原生 `turn-trigger` 承载的「收到执行请求」行，展开后由插件补出同款发送方行；文案跟随 Harness 语言设置 |
 | 投递卡片设置 | Host 端声明 `Config` 的 `.volatile()` 字段；插件在「插件页 → dsh-agent-message 详情页」注册配置区（`plugins.bundle.config` 槽，位于包介绍与组件行之间），写入 Harness settings 文档；可切换是否显示投递模式和目标运行状态，`messageId` 始终显示 |
 
 ### 查找目标会话
@@ -62,7 +62,7 @@ Agent 可调用 `list_peer_agents({"query":"测试","cwd":"/work/app","status":"
 
 ![可点击的发送者消息头示例](./docs/assets/message-header-navigation.jpg)
 
-当前 relay 消息由 Harness 原生渲染（0.3 是引发新 turn 的请求行），插件在展开后补出「来自会话 · <名称>:」发送方行；点击或键盘激活即可跳转到发送方会话。持久化来源仍是插件 `relay`，不会伪装成人类输入。完整会话 ID 同时保留在 typed source 和 Host 生成的模型可见协议头中，避免接收 Agent 猜测发送方。
+当前 relay 消息由 Harness 原生渲染：context 注入走原生 `RelayBody`，唤醒新 turn 的 `followup` 走「收到执行请求」的 turn-trigger 行。插件在两种落点上补出可点击的「来自会话 · <名称>:」发送方行并隐藏协议首行；点击或键盘激活即可跳转到发送方会话。持久化来源仍是插件 `relay`，不会伪装成人类输入。完整会话 ID 同时保留在 typed source 和 Host 生成的模型可见协议头中，避免接收 Agent 猜测发送方。
 
 ### 投递模式（`send_agent_message` 的 `mode` 参数）
 
@@ -85,12 +85,13 @@ Agent 可调用 `list_peer_agents({"query":"测试","cwd":"/work/app","status":"
 dsh plugin --profile web add dsh-agent-message
 ```
 
-插件 **1.6.6** 要求 Node.js `^24.22.3 || >=26.13.1`，声明支持 Harness `>=0.3.0-rc.1 <0.4.0`。已验证 **`0.3.0-rc.1` 的 Web profile**。离线投递依赖 Session Controller，默认的 headless、SDK 和 ACP 组合缺少该服务。
+插件 **1.6.7** 要求 Node.js `^24.22.3 || >=26.13.1`，声明支持 Harness `^0.4.0-alpha.1`。已验证 **`0.4.0-alpha.1` 的 Web profile**。离线投递依赖 Session Controller，默认的 headless、SDK 和 ACP 组合缺少该服务。
 
-仍在使用 Harness `0.2.2-rc.1` 至 `0.2.2-rc.5` 的用户请固定插件版本。
+仍在使用 Harness `0.3` 的用户请固定插件 `1.6.6`；Harness `0.2.2-rc.1` 至 `0.2.2-rc.5` 请固定 `1.6.5`。
 
 ```sh
-dsh plugin --profile web add dsh-agent-message@1.6.5
+dsh plugin --profile web add dsh-agent-message@1.6.6   # Harness 0.3
+dsh plugin --profile web add dsh-agent-message@1.6.5   # Harness 0.2.2-rc.1 至 0.2.2-rc.5
 ```
 
 ### 方式二：从 GitHub 安装

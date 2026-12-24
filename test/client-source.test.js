@@ -4,14 +4,14 @@ import test from 'node:test'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
-test('Client 只注入 0.2.2 存在的运行时服务，文案跟随 Harness locale', () => {
+test('Client 只注入 0.4 存在的运行时服务，文案跟随 Harness locale', () => {
   assert.match(source, /const inject = \["slots", "sessions", "uiWorkspace", "locale"\]/)
   assert.match(source, /ctx\.locale\.getSnapshot\(\)/)
   assert.match(source, /React\.useSyncExternalStore/)
   assert.doesNotMatch(source, /document\.documentElement\.lang|navigator\.language/)
 })
 
-test('0.2.2 插件详情页注册 Host Config 表单，不再自建设置卡片', () => {
+test('0.4 插件详情页注册 Host Config 表单，不再自建设置卡片', () => {
   assert.doesNotMatch(source, /settingsScope/)
   assert.doesNotMatch(source, /settings\.plugin\.item/)
   assert.doesNotMatch(source, /AgentMessageSettingsCard/)
@@ -36,6 +36,7 @@ test('relay 保持 Agent 来源，同时投影为可见消息卡片', () => {
   assert.match(source, /data-agent-msg-relay-card/)
   assert.match(source, /data-context-form="relay"/)
   assert.match(source, /data-context-relay-sender/)
+  assert.match(source, /container\.querySelector\("\[data-context-relay-sender\]"\)/)
   assert.doesNotMatch(source, /data-disclosure-row/)
   assert.match(source, /<dsh-agent-message>/)
   assert.match(source, /raw\.slice\(end \+ "<\/dsh-agent-message>"\.length\)\.trimStart\(\)/)
@@ -57,7 +58,7 @@ test('会话导航服务缺失时静默降级，不抛错', () => {
   assert.match(openSender, /ctx\.uiWorkspace === undefined \|\| typeof ctx\.uiWorkspace\.openSession !== "function"\) return;/)
 })
 
-test('0.2.x turn-trigger 渲染路径也剥离协议头并补出发送方', () => {
+test('0.4 turn-trigger 渲染路径也剥离协议头并补出发送方', () => {
   assert.match(source, /function stripRelayHeader/)
   assert.match(source, /data-turn-trigger="true"/)
   assert.match(source, /function ensureRelaySender/)

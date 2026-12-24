@@ -1,6 +1,18 @@
 # 更新日志
 
-## [Unreleased]
+## [1.6.7] - 2026-12-24
+
+### 适配
+
+- 适配 DeepSeek Harness `0.4.0-alpha.1`：`engines.dsh` 升级为 `^0.4.0-alpha.1`，
+  peer/dev 依赖同步至 `@deepseek-ai/dsh-llm` / `dsh-tools@0.4.0-alpha.1`、
+  `@deepseek-ai/schemastery@3.20.2-alpha.3`、`@deepseek-ai/cordis@4.2.2-alpha.3`。
+- Harness 0.4 的原生 `RelayBody` 已为 context 注入的 relay 消息显示发送方行；
+  Client 复用该行解析标题、改为可点击的 `来自会话 · <名称>:` 并隐藏协议首行，
+  `followup` 唤醒新 turn 的 turn-trigger 路径保持原有补行行为。发送格式与
+  持久化 `relay` 来源不变。
+- 新增 0.4 原生 `RelayBody` 回归测试；隔离 Web profile 集成验证在
+  `0.4.0-alpha.1` 上通过打包安装、在线/离线投递、重启查询和分叉回执。
 
 ### 新增
 

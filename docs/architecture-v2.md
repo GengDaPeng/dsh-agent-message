@@ -4,7 +4,7 @@
 >
 > 初稿：2026-08-14
 >
-> 当前宿主基线为 Harness `0.3.0-rc.1`。
+> 当前宿主基线为 Harness `0.4.0-alpha.1`。
 >
 > 范围：同一 DeepSeek Harness 进程内，独立 Session 之间的引用、消息投递与传输诊断。
 
@@ -172,7 +172,7 @@ Host 不扫描 Agent 生成的正文中的 `@...` 自动路由。只有一次显
 3. 只对剩余候选批量调用 `readTitleSnapshots`。可选的 `query` 去掉首尾空白后做不区分大小写的字面子串匹配。无标题时生成的显示名称不参与搜索。
 4. 所有条件同时满足才计入 `total`。按运行中、空闲、离线排序，同组按标题再按完整 ID 排序。最后取前 `limit` 个放入 `items`，默认 20，范围 1 到 100。`truncated` 表示 `total` 大于返回条数。没有匹配时返回 `{"items":[],"total":0,"truncated":false}`。
 
-这里限制的是模型收到的条数。Harness 0.3 的 `filterSessions` 仍会枚举会话元数据，只有标题关键词时也可能要读取所有候选的标题快照。插件复用[官方会话查询服务](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/session-query/session-query/README.zh.md)，不检索聊天正文，不维护索引，不要求启用实验性搜索工具。
+这里限制的是模型收到的条数。Harness 0.4 的 `filterSessions` 仍会枚举会话元数据，只有标题关键词时也可能要读取所有候选的标题快照。插件复用[官方会话查询服务](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/packages/session-query/session-query/README.zh.md)，不检索聊天正文，不维护索引，不要求启用实验性搜索工具。
 
 ## 6. 消息合同
 
@@ -310,9 +310,9 @@ Relay 本身既不要求回复，也不禁止回复。是否回传只由消息�
 
 消息卡片和可点击来源是用户体验层，不是协议层。
 
-在 Harness `0.3.0-rc.1` 中，relay 的两种落点都由原生 Client 渲染，Plugin Client 只做叠加增强：
+在 Harness `0.4.0-alpha.1` 中，relay 的两种落点都由原生 Client 渲染，Plugin Client 只做叠加增强：
 
-- **context 行**：原生按 `source.form === "relay"` + `source.senderSessionId` 渲染 `[data-context-form="relay"]`、`[data-context-relay-sender]`、`[data-context-text]`。
+- **context 行**：原生按 `source.form === "relay"` + `source.senderSessionId` 渲染 `RelayBody`，带 `[data-context-form="relay"]`、`[data-context-relay-sender]`、`[data-context-text]`。0.4 原生已在发送方行显示「来自会话 <Session ID>」；插件复用该行解析标题并改写为可点击的 `来自会话 · <名称>:`，不会重复插入第二行。
 - **turn-trigger 行**：默认 `followup` 投递会开启新 turn，原生把它渲染为 `[data-turn-trigger="true"]` 的“收到执行请求”行；正文在展开后才挂载 `[data-context-text]`，原生不显示发送方。
 
 插件在这两条路径上都只做三件增强：从正文中隐藏模型寻址用的 `<dsh-agent-message>` 协议首行、把发送方 Session ID 解析为标题并补出 `来自会话 · <名称>:` 行、提供可点击/键盘可达的会话跳转（`ctx.uiWorkspace.openSession`）。这些操作：
@@ -365,7 +365,7 @@ Host 端插件配置使用 Cordis `Config` 的 `.volatile()` 字段。Harness se
 
 ### 14.1 真实宿主与自动化回归
 
-插件 1.6.6 的实测基线为 Harness `0.3.0-rc.1` Web profile、Node.js `24.22.3` 和 pnpm `11.1.1`。开发依赖中的 `dsh-tools`、`dsh-llm` 与宿主版本一致。`engines.dsh` 声明的范围是 `>=0.3.0-rc.1 <0.4.0`，其他版本尚未逐一验证。
+插件 1.6.7 的实测基线为 Harness `0.4.0-alpha.1` Web profile（本机 Desktop 捆绑运行时）和 pnpm `11.1.1`；测试脚本在 Node.js `24.21.0` 上运行（`engines.node` 仍沿用 DSH 0.4 要求的 `^24.22.3 || >=26.13.1`）。开发依赖中的 `dsh-tools`、`dsh-llm` 与宿主版本一致。`engines.dsh` 声明的范围是 `^0.4.0-alpha.1`，其他 Harness 版本未逐一验证。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -383,6 +383,15 @@ pnpm peers check
 - `restart` 再次重启后按 ID 查询。父会话和分叉各自的消息均为 `claimed`，在分叉查询父会话的消息为 `unknown`。查询过程中两个目标始终离线。
 - 桌面版附带 CLI 的 `scripts/verify-0.2.mjs` 安装与配置检查通过 4 项，`scripts/verify-0.2-web.mjs` 通过 5 项，覆盖登录跳转、首页声明和 Client 资源加载。headless 的会话筛选实测见 14.3。默认 headless、SDK 和 ACP 组合缺少离线恢复所需的 Session Controller。
 - 在隔离 Web profile 中用浏览器验收 #14 的运行时代码。展开执行请求后正文可见，协议头隐藏，点击发送方选中对应会话。关闭技术细节开关后，profile 配置中 `showTechnicalDetails` 为 `false`。远端执行测试使用模拟的远端目标，未连接 SSH。
+
+`v1.6.7`（2026-12-24，Harness `0.4.0-alpha.1`）：
+
+- `pnpm test` 71/71 通过（在 1.6.6 的 70 项基础上新增 0.4 原生 `RelayBody` 回归用例：复用已有 `[data-context-relay-sender]`、剥离协议头、改为可点击的发送方行，不重复插入第二行）。Host/Client 运行时代码无需修改，旧版 0.3 宿主上的行为保持不变。
+- `pnpm run test:harness` 使用 `DSH_BIN` 指向本机 Desktop 捆绑的 `0.4.0-alpha.1` CLI 通过全部阶段：`pnpm pack` 产物在临时 `DSH_HOME` 的 Web profile 安装成功，`PASS create / deliver / restart`；覆盖三个工具的 `host: 'independent'` 声明、标题/目录/状态筛选、在线与离线投递、Session Controller 恢复、重启后凭 ID 查询及分叉回执隔离。
+- 适配验证期间在当前 Desktop profile 上完成双会话真实演示（`link:/Users/gpp/project/github/dsh-msg`）：向空闲会话「北京天气查询」发送默认 `followup` 消息，回执由 `claimed/running` 变为 `claimed/idle`；目标被唤醒并通过 `send_agent_message` 回传结果，回传消息进入发送方 `next-turn` 队列，持久化 `source` 为 `kind: "dsh-agent-message", form: "relay"` 且带正确的 `senderSessionId`/`targetSessionId`/`senderTitle`。
+- `scripts/verify-0.2.mjs` 4/4 通过（临时 profile 创建/安装、`--dump-config` 组合出 `dsh-agent-message` bundle 且无失败模式行）；`scripts/verify-0.2-web.mjs` 5/5 通过（Web profile 启动无 client 加载错误，served HTML 注册插件 client，`plugins/??dsh-agent-message/client.js&rev=…` 返回 200 且含 `dsh-agent-message-client`）。
+- 当前运行的 Desktop profile 在 1.6.7 清单重载后 `list_bundles` 无 `error`，`list_plugins` 显示 `include:agent-message` 为 `enabled: true`、`fiberPhase: active`。
+- 待真机人工确认的边界：未在真实浏览器里人工点击插件详情页开关和发送方链接；这些路径由 0.4 源码合同比对、Client runtime 测试与 Web client 资源加载校验覆盖。
 
 ### 14.2 投递模式决策实验（2026-12-12，太平洋时间）
 

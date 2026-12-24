@@ -20,7 +20,7 @@ Typical scenarios: an orchestrator Agent dispatching work to a developer Agent, 
 
 ## When to install the plugin
 
-Harness 0.3 includes [native session messaging](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/user/session-control.md) in the Web profile. The built-in `session_send_message` tool is disabled by default. Enable it for occasional text messages when you know the target ID and only need an acceptance ID.
+Harness 0.4 includes [native session messaging](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/docs/user/session-control.md) in the Web profile. The built-in `session_send_message` tool is disabled by default. Enable it for occasional text messages when you know the target ID and only need an acceptance ID.
 
 If a development session is running tests, this plugin lets you queue the next task for a separate turn or correct the current task immediately. You can later check whether a turn claimed the message. The built-in tool can stay disabled.
 
@@ -41,7 +41,7 @@ Both tools operate within one Harness process. Acceptance and claiming provide n
 | `send_agent_message` | Send a message to a session id; `followup` creates an independent turn by default and offline targets are resumed automatically; explicit modes are `followup`, `inject`, and `steer` |
 | `check_delivery` | Query receipts for messages sent by this session (pending/claimed/discarded/unknown). A successful send first returns accepted. A failure before acceptance is a tool error. Explicit message ids remain queryable after restart |
 | Native Harness `@` session reference | Reuse Harness's structured Session Reference directly. The current Agent receives the stable Session ID plus a bounded, read-only snapshot marked as untrusted. Referencing alone does not send a message or wake the target |
-| Visible Agent message provenance | Relay keeps its true plugin provenance. Harness 0.3 renders it as a request row that triggered a new turn; once expanded, the plugin adds a clickable `From Session · <name>:` sender line and hides the model-addressing protocol header, with labels following the Harness language setting |
+| Visible Agent message provenance | Relay keeps its true plugin provenance. On Harness 0.4, native `RelayBody` already shows `From session <Session ID>` for injected context; the plugin resolves it to a title, turns it into a clickable `From Session · <name>:` sender line, and hides the model-addressing protocol header. A default `followup` that wakes a new turn is still rendered as the native `turn-trigger` "request received" row; once expanded, the plugin adds the same sender line. Labels follow the Harness language setting |
 | Delivery card settings | The Host declares a `Config` field with `.volatile()`; the plugin registers a configuration section on its bundle page through the `plugins.bundle.config` slot (between the package description and its rows), writing to the Harness settings document. Toggle delivery mode and target runtime details; `messageId` is always shown |
 
 ### Find a target session
@@ -62,7 +62,7 @@ The tool now returns `{items, total, truncated}`. Callers that previously read a
 
 ![Clickable sender header example](./docs/assets/message-header-navigation.jpg)
 
-Relay messages are rendered natively by Harness (a request row that triggered a new turn on 0.3); once expanded, the plugin adds the `From Session · <name>:` sender line, and clicking or keyboard-activating it opens the sender session. The persisted source remains plugin `relay` provenance rather than impersonating human input. The full session id remains in typed source metadata and in a Host-generated model-visible protocol header, so the receiving Agent never has to guess the sender.
+Relay messages are rendered natively by Harness: injected context uses native `RelayBody`, while a `followup` that wakes a new turn uses the "request received" turn-trigger row. On both paths the plugin adds a clickable `From Session · <name>:` sender line and hides the protocol header; clicking or keyboard-activating the line opens the sender session. The persisted source remains plugin `relay` provenance rather than impersonating human input. The full session id remains in typed source metadata and in a Host-generated model-visible protocol header, so the receiving Agent never has to guess the sender.
 
 ### Delivery modes (the `mode` parameter of `send_agent_message`)
 
@@ -84,12 +84,13 @@ When the target ID is known, the Agent chooses a mode from your request and send
 dsh plugin --profile web add dsh-agent-message
 ```
 
-Plugin **1.6.6** requires Node.js `^24.22.3 || >=26.13.1` and declares Harness `>=0.3.0-rc.1 <0.4.0`. Verified with the **`0.3.0-rc.1` Web profile**. Offline delivery requires the Session Controller, which the default headless, SDK and ACP profiles lack.
+Plugin **1.6.7** requires Node.js `^24.22.3 || >=26.13.1` and declares Harness `^0.4.0-alpha.1`. Verified with the **`0.4.0-alpha.1` Web profile**. Offline delivery requires the Session Controller, which the default headless, SDK and ACP profiles lack.
 
-For Harness `0.2.2-rc.1` through `0.2.2-rc.5`, pin the plugin version.
+For Harness `0.3`, pin plugin `1.6.6`; for Harness `0.2.2-rc.1` through `0.2.2-rc.5`, pin `1.6.5`.
 
 ```sh
-dsh plugin --profile web add dsh-agent-message@1.6.5
+dsh plugin --profile web add dsh-agent-message@1.6.6   # Harness 0.3
+dsh plugin --profile web add dsh-agent-message@1.6.5   # Harness 0.2.2-rc.1 through 0.2.2-rc.5
 ```
 
 ### Option 2: Install from GitHub

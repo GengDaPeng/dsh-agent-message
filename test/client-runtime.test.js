@@ -38,7 +38,7 @@ class FakeElement {
 }
 
 /**
- * 装载客户端模块并提供 0.2.2 形状的 ctx。
+ * 装载客户端模块并提供 0.4 形状的 ctx。
  * @param slug - 每个用例独立的模块实例后缀，避免 ESM 缓存串场。
  * @param options.lackingWorkspace - 省略 uiWorkspace 服务，验证静默降级。
  */
@@ -186,7 +186,7 @@ test('会话或语言变化只刷新已识别的发送方链接，不重新扫�
   }
 })
 
-test('注入 0.2.2 的运行时服务，只注册插件页配置表单', async () => {
+test('注入 0.4 的运行时服务，只注册插件页配置表单', async () => {
   const h = await harness('inject')
   try {
     assert.deepEqual(h.client.inject, ['slots', 'sessions', 'uiWorkspace', 'locale'])
@@ -213,7 +213,7 @@ test('configForms 缺失时跳过插件配置入口，其余 Client 能力不受
   }
 })
 
-test('0.2.2 插件详情页渲染 Host Config 开关并写入 settings 文档', async () => {
+test('0.4 插件详情页渲染 Host Config 开关并写入 settings 文档', async () => {
   const h = await harness('config-form')
   try {
     h.client.apply(h.ctx)
@@ -279,7 +279,7 @@ test('uiWorkspace 缺失时发送方跳转静默降级', async () => {
   }
 })
 
-/** 支持属性/类选择器的最小树节点，用于验证 0.2.x turn-trigger 渲染路径。 */
+/** 支持属性/类选择器的最小树节点，用于验证 turn-trigger 与原生 RelayBody 渲染路径。 */
 class FakeNode extends FakeElement {
   constructor(tagName = 'div') {
     super(tagName)
@@ -329,7 +329,7 @@ function matchesSelector(node, selector) {
   return false
 }
 
-test('0.2.x turn-trigger 里的 relay 被剥离协议头并补出发送方链接', async () => {
+test('0.4 turn-trigger 里的 relay 被剥离协议头并补出发送方链接', async () => {
   const h = await harness('trigger')
   try {
     h.client.apply(h.ctx)
@@ -357,6 +357,44 @@ test('0.2.x turn-trigger 里的 relay 被剥离协议头并补出发送方链接
     assert.equal(line.dataset.agentMsgSessionId, 'session-sender')
     assert.equal(line.getAttribute('role'), 'link')
     assert.match(line.textContent, /session-sender/)
+  } finally {
+    await h.restore()
+  }
+})
+
+test('0.4 原生 RelayBody 的 relay 复用原发送方行并补出发送方链接', async () => {
+  const h = await harness('native-relay')
+  try {
+    h.client.apply(h.ctx)
+
+    // 0.4 的 ContextInjectionRow 为 form=relay 渲染 ContextBody.RelayBody：
+    // body[data-context-form="relay"] 内已有原生 p[data-context-relay-sender] 和 pre[data-context-text]。
+    const text = new FakeNode('pre')
+    text.setAttribute('data-context-text', '')
+    text.textContent = '<dsh-agent-message>{"senderSessionId":"session-native"}</dsh-agent-message>\n\n原生 RelayBody 正文'
+    const nativeLine = new FakeNode('p')
+    nativeLine.setAttribute('data-context-relay-sender', '')
+    nativeLine.textContent = '来自会话 session-native'
+    const body = new FakeNode('div')
+    body.setAttribute('data-context-form', 'relay')
+    body.appendChild(nativeLine)
+    body.appendChild(text)
+    const parent = new FakeNode('div')
+    parent.appendChild(body)
+
+    assert.equal(h.observers.length, 1)
+    h.observers[0].callback([{ addedNodes: [body], removedNodes: [] }])
+
+    assert.equal(text.textContent, '原生 RelayBody 正文')
+    assert.equal(text.dataset.agentMsgRelayBody, 'true')
+    assert.equal(parent.getAttribute('data-agent-msg-relay-card'), 'true')
+    assert.equal(body.querySelectorAll('[data-context-relay-sender]').length, 1)
+    assert.equal(body.querySelector('[data-context-relay-sender]'), nativeLine)
+    assert.equal(nativeLine.dataset.agentMsgSessionId, 'session-native')
+    assert.equal(nativeLine.dataset.agentMsgOriginalText, '来自会话 session-native')
+    assert.equal(nativeLine.getAttribute('role'), 'link')
+    assert.equal(nativeLine.classList.contains('agent-msg-session-link'), true)
+    assert.equal(nativeLine.textContent, '来自会话 · @session-native:')
   } finally {
     await h.restore()
   }
